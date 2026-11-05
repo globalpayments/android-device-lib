@@ -2,6 +2,19 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [2.2.1] - 2026-11-05
+ 
+### Added
+- Adds firmware metadata, version-comparison utilities, and controller support for discovering and installing bundled firmware (Puck 1000).
+
+### Changed
+- TransactionManager will now ignore new transaction requests if one is already in progress (AH-3298).
+
+### Fixed
+- Fixed issue with provision updating.
+- Fixed issue with follow-up SAF transaction having their target Txn ID incorrectly updated (AH-3340).
+
+
 ## [2.2.0] - 2026-10-28
  
 ### Added

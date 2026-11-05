@@ -55,8 +55,8 @@ dependencies {
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.5.1'
     implementation "androidx.work:work-runtime:2.7.1"
     //switch out commented code to change between local and hosted SDK
-//    implementation project(path: ':library')
-    implementation 'com.globalpayments:android-device-lib:2.2.0'
+  // implementation project(path: ':library')
+    implementation 'com.globalpayments:android-device-lib:2.2.1'
 
     // Timber Logging: https://github.com/JakeWharton/timber
     implementation 'com.jakewharton.timber:timber:4.7.1'
@@ -65,4 +65,8 @@ dependencies {
     annotationProcessor 'org.projectlombok:lombok:1.18.30'
     testCompileOnly "org.projectlombok:lombok:1.18.30"
     testAnnotationProcessor "org.projectlombok:lombok:1.18.30"
+//Root cause: your app is resolving an old androidx.core (likely via appcompat:1.1.0), but the Castles AAR calls ContextCompat.registerReceiver(Context, BroadcastReceiver, IntentFilter, int), which exists only in newer AndroidX Core.Add a newer Core dependency explicitly (or upgrade AppCompat),
+    implementation "androidx.core:core:1.12.0"
+    implementation "androidx.appcompat:appcompat:1.6.1"
+
 }

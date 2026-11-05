@@ -5,9 +5,11 @@ import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.util.Pair;
 
 import com.castles.credit.bean.CommAppBean;
 import com.castles.credit.bean.ContinueBean;
+import com.castles.credit.bean.FileInfoBean;
 import com.castles.credit.bean.TxnRequestBean;
 import com.castles.credit.bean.TxnResponseBean;
 import com.castles.credit.bean.VersionBean;
@@ -15,6 +17,7 @@ import com.castles.credit.constant.CipherMode;
 import com.castles.credit.constant.EMVResult;
 import com.castles.credit.constant.EntryMode;
 import com.castles.credit.constant.ErrorCode;
+import com.castles.credit.constant.FileType;
 import com.castles.credit.constant.OnlineAction;
 import com.castles.credit.constant.PaddingMethod;
 import com.castles.credit.constant.ReturnCode;
@@ -29,10 +32,11 @@ import com.castles.credit.credit.constant.TxnResult;
 import com.castles.credit.credit.event.*;
 import com.castles.credit.util.ThreadPoolManager;
 import com.castles.payment.debug.DebugUtilEx;
-import com.google.gson.Gson;
 import com.globalpayments.library.terminals.puck1000.mutualauth.MutualAuthCertificate;
 import com.globalpayments.library.terminals.puck1000.mutualauth.MutualAuthException;
 import com.globalpayments.library.terminals.puck1000.mutualauth.MutualAuthService;
+import com.globalpayments.library.utilities.FirmwareUpdateUtils;
+import com.google.gson.Gson;
 import com.tsys.payments.library.domain.CardData;
 import com.tsys.payments.library.domain.TerminalConfiguration;
 import com.tsys.payments.library.domain.TerminalInfo;
@@ -45,7 +49,12 @@ import com.tsys.payments.library.enums.TerminalType;
 import com.tsys.payments.library.enums.TerminalUpdateType;
 import com.tsys.payments.library.enums.TransactionType;
 import com.tsys.payments.library.gateway.domain.GatewayResponse;
-import com.tsys.payments.library.terminal.*;
+import com.tsys.payments.library.terminal.AvailableVersionsListener;
+import com.tsys.payments.library.terminal.TerminalController;
+import com.tsys.payments.library.terminal.TerminalListener;
+import com.tsys.payments.library.terminal.TerminalReadSettingListener;
+import com.tsys.payments.library.terminal.TerminalUpdateSettingListener;
+import com.tsys.payments.library.terminal.UpdateListener;
 import com.tsys.payments.library.terminal.domain.TerminalInteractionRequest;
 import com.tsys.payments.library.terminal.domain.TerminalInteractionResult;
 import com.tsys.payments.library.terminal.domain.TerminalRequest;
@@ -62,13 +71,15 @@ import com.tsys.payments.library.tlv.TlvObjectBuilder;
 import com.tsys.payments.library.utils.ByteUtils;
 import org.apache.commons.codec.binary.Hex;
 import org.jetbrains.annotations.NotNull;
-import timber.log.Timber;
-
+import org.json.JSONObject;
+import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+
+import timber.log.Timber;
 
 public class Puck1000Controller implements TerminalController {
     private static final String TAG = Puck1000Controller.class.getSimpleName();
@@ -92,6 +103,8 @@ public class Puck1000Controller implements TerminalController {
     private GatewayResponse pendingHostResponse;
     private boolean awaitingHostProcessingResult = false;
     private boolean awaitingApplicationSelection = false;
+    private AvailableVersionsListener mAvailableVersionsListener;
+    private TerminalUpdateType mTerminalUpdateType;
     private UpdateListener mTerminalVersionUpdateListener;
     private TxnResponseBean cardResponseTemp = null;
     private final Object cdcvmConfirmationLock = new Object();
@@ -145,8 +158,47 @@ public class Puck1000Controller implements TerminalController {
 
     /** Properties **/
     @Override
-    public void getAvailableTerminalVersions(@NonNull TerminalUpdateType terminalUpdateType, @Nullable Map<String, String> credentials, @NonNull AvailableVersionsListener availableVersionsListener) {
+    public void getAvailableTerminalVersions(@NonNull TerminalUpdateType terminalUpdateType,
+                                             @Nullable Map<String, String> credentials,
+                                             @NonNull AvailableVersionsListener availableVersionsListener) {
+        Timber.d("getAvailableTerminalVersions() called with terminalUpdateType=%s", terminalUpdateType);
+        this.mAvailableVersionsListener = availableVersionsListener;
+        this.mTerminalUpdateType = terminalUpdateType;
 
+        if (terminalUpdateType == TerminalUpdateType.FIRMWARE) {
+            checkUpdateAvailability(terminalUpdateType,availableVersionsListener);
+        }else{
+            Timber.w("getAvailableTerminalVersions: Unsupported terminal update type: %s", terminalUpdateType);
+            availableVersionsListener.onTerminalVersionInfoError(TerminalError.INVALID_REQUEST, "Unsupported terminal update type: " + terminalUpdateType);
+        }
+    }
+
+    private void checkUpdateAvailability(TerminalUpdateType terminalUpdateType, @NonNull AvailableVersionsListener availableVersionsListener) {
+        // (asset reads + zip extraction do file I/O), then start the update.
+        new Thread(() -> {
+            try {
+                FirmwareUpdateUtils firmwareUpdateUtils = new FirmwareUpdateUtils();
+                if (firmwareUpdateUtils.isTerminalVersionLessThan24(terminalInfo.getAppVersion())) {
+                    Timber.tag(TAG).d("Unable to update the current device firmware version.");
+                    availableVersionsListener.onTerminalVersionInfoError(TerminalError.FIRMWARE_NOT_SUPPORTED, "Unable to update the current device firmware version: " + terminalInfo.getAppVersion());
+                    return;
+                }
+                JSONObject info = firmwareUpdateUtils.isUpdateRequired(context, terminalInfo.getAppVersion());
+                if (info != null) {
+                    Timber.tag(TAG).d("Firmware update is required.");
+                    List<String> packagedVersionList = new ArrayList<>();
+                    String bundledVersion = info.optString("version", "");
+                    packagedVersionList.add(bundledVersion);
+                    availableVersionsListener.onAvailableTerminalVersionsReceived(terminalUpdateType, packagedVersionList);
+                } else {
+                    Timber.tag(TAG).d("No firmware update is required.");
+                    availableVersionsListener.onTerminalVersionInfoError(TerminalError.UPDATE_NOT_REQUIRED, "No update available. Current version: " + terminalInfo.getAppVersion());
+                }
+            } catch (Exception e) {
+                Timber.tag(TAG).w("Failed to load bundled firmware: %s", e.getMessage());
+                availableVersionsListener.onTerminalVersionInfoError(TerminalError.CONFIGURATION_ERROR, "Failed to load bundled firmware: " + e.getMessage());
+            }
+        }).start();
     }
 
     @Override
@@ -656,8 +708,24 @@ public class Puck1000Controller implements TerminalController {
                 terminalUpdateType, credentials, version);
 
         mTerminalVersionUpdateListener = updateListener;
+        switch (terminalUpdateType) {
+            case FIRMWARE:
+                // Handle firmware update
+                new Thread(this::startOTAFirmwareUpdate).start();
+                break;
 
-        startOTAEMVUpdate();
+            case RKI:
+                // TODO Handle RKI update
+                updateListener.onTerminalUpdateError(TerminalError.INVALID_REQUEST, "RKI updates are yet to be supported for PUCK1000.");
+                break;
+            case KERNEL:
+                //TODO Handle Kernel update
+                updateListener.onTerminalUpdateError(TerminalError.INVALID_REQUEST, "Kernel updates are yet to be supported for PUCK1000.");
+                // startOTAEMVUpdate();
+            default:
+                // Handle default case
+                break;
+        }
     }
 
     private void startOTAEMVUpdate() {
@@ -670,7 +738,7 @@ public class Puck1000Controller implements TerminalController {
         try{
             TxnRequestBean tnx = new TxnRequestBean();
             tnx.txnType = TxnType.OTA_EMV_CONFIG;
-
+            //TODO : Add OTA EMV config file name and path
             new Credit().startTxn(new Gson().toJson(tnx), new PaymentsCallbackMarshaller());
         } catch (Exception e) {
             mTerminalVersionUpdateListener.onTerminalUpdateError(TerminalError.CONFIGURATION_ERROR, e.getMessage());
@@ -680,16 +748,56 @@ public class Puck1000Controller implements TerminalController {
         cancel.set(false);
     }
 
+    private void startOTAFirmwareUpdate() {
+        Timber.d("startOTAFirmwareUpdate() called.");
+        if (!connected) {
+            Timber.w("Terminal disconnected before the OTA update could be initiated.");
+            mTerminalVersionUpdateListener.onTerminalUpdateError(TerminalError.INITIALIZATION_ERROR, "The terminal is not connected.");
+            return;
+        }
+        try {
+            Pair<TerminalError, String> result = new FirmwareUpdateUtils().handleFirmwareUpdate(context);
+            Timber.tag(TAG).e("prepareOTAFirmwareUpdate: error : %s, message: %s", result.first, result.second);
+            if (result.first != null) {
+                mTerminalVersionUpdateListener.onTerminalUpdateError(result.first, result.second);
+                return;
+            }
+            File firmwareZip = new File(result.second);
+            FileInfoBean firmwareFileInfoBean = new FileInfoBean();
+            firmwareFileInfoBean.setFileType(FileType.FW);
+            firmwareFileInfoBean.setFilePath(firmwareZip.getParent() + File.separator);
+            firmwareFileInfoBean.setFileName(firmwareZip.getName());
+            Timber.tag(TAG).e("Using firmware file: %s", firmwareZip.getAbsolutePath());
+            String request = createTxnRequestJsonOTA(TxnType.OTA_FIRMWARE, firmwareFileInfoBean);
+            new Credit().startTxn(request, new PaymentsCallbackMarshaller());
+        } catch (Exception e) {
+            processing = false;
+            mTerminalVersionUpdateListener.onTerminalUpdateError(TerminalError.CONFIGURATION_ERROR, e.getMessage());
+            return;
+        }
+        processing = true;
+        cancel.set(false);
+    }
+
+    private String createTxnRequestJsonOTA(TxnType txnType, FileInfoBean firmwareFileInfoBean) {
+        TxnRequestBean txnRequestBean = new TxnRequestBean();
+        txnRequestBean.txnType = txnType;
+        txnRequestBean.txnFileInfoList=List.of(firmwareFileInfoBean);
+        String response = new Gson().toJson(txnRequestBean);
+        Timber.tag(TAG).e("createTxnRequestJson: %s", response);
+        return response;
+    }
+
     @Override
     public void updateTerminalSetting(TerminalSettingType terminalSettingsType, String terminalSettingsValue, TerminalUpdateSettingListener terminalUpdateSettingListener) {
-
+Timber.d("updateTerminalSetting() called with: terminalSettingsType=[%s], terminalSettingsValue=[%s]", terminalSettingsType, terminalSettingsValue);
     }
 
 
     /** Uncategorized **/
     @Override
     public void readTerminalSetting(TerminalSettingType terminalSettingsType, TerminalReadSettingListener terminalReadSettingListener) {
-
+Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", terminalSettingsType);
     }
 
     private void resetFields() {
@@ -982,6 +1090,7 @@ public class Puck1000Controller implements TerminalController {
                     Timber.tag(TAG).d("eventHandle: Transaction Type: %s", getTxnType(event));
                     final boolean isChkCardTxn = isTxnType(event, "CHK_CARD");
                     final boolean isOTAEMV = isTxnType(event, "OTA_EMV_CONFIG");
+                    final boolean isOTAFIRMWARE = isTxnType(event, "OTA_FIRMWARE");
                     switch(event.txnResult) {
                         case TIMEOUT:
                         case FAIL:
@@ -992,6 +1101,10 @@ public class Puck1000Controller implements TerminalController {
 
                             if (isOTAEMV) {
                                 ThreadPoolManager.INSTANCE.getSingleExecutor().submit(() -> mTerminalVersionUpdateListener.onTerminalUpdateError(TerminalError.CONFIGURATION_ERROR, event.errorMsg));
+                                break;
+                            }
+                            if(isOTAFIRMWARE) {
+                                ThreadPoolManager.INSTANCE.getSingleExecutor().submit(() -> mTerminalVersionUpdateListener.onTerminalUpdateError(TerminalError.FIRMWARE_NOT_SUPPORTED, event.errorMsg));
                                 break;
                             }
 
@@ -1006,7 +1119,7 @@ public class Puck1000Controller implements TerminalController {
                             // Reset last emitted terminal status, to make sure that new showLoading/Msg event will not be fired for repeated terminal statuses,
                             // like REINSERT_CARD or WAITING_FOR_CARD
                             lastEmittedTerminalStatus = null;
-                            
+
                             handleTransactionTimeoutAndFailure(event);
                             break;
                         case USER_CANCEL:
@@ -1031,10 +1144,20 @@ public class Puck1000Controller implements TerminalController {
                                 break;
                             }
 
-                            if (isOTAEMV) {
+                            if (isOTAFIRMWARE) {
                                 if (mTerminalVersionUpdateListener != null) {
-                                        mTerminalVersionUpdateListener.onTerminalUpdateSuccess();
+                                    mTerminalVersionUpdateListener.onTerminalUpdateSuccess();
                                 }
+                                Timber.tag(TAG).d("onTerminalUpdateSuccess: %s process", getTxnType(event));
+                                    doOTAFirmwareUpdate();
+                                break;
+                            }
+                            if(isOTAEMV){
+                                if (mTerminalVersionUpdateListener != null) {
+                                    mTerminalVersionUpdateListener.onTerminalUpdateSuccess();
+                                }
+                                Timber.tag(TAG).d("onTerminalUpdateSuccess: %s process", getTxnType(event));
+                                doOTAEMVUpdate();
                                 break;
                             }
 
@@ -1299,6 +1422,25 @@ public class Puck1000Controller implements TerminalController {
         }
     }
 
+    private void doOTAEMVUpdate() {
+        Timber.d("doOTAEMVUpdate() called.");
+    }
+
+    // used for processing OTA firmware updates, which require the certificate to be initialized before the update can proceed. This method retrieves the last certificate result and initializes the Credit library with the appropriate certificate information. If no certificate is found, it initializes the Credit library without any certificate information.
+    private void doOTAFirmwareUpdate() {
+       /* CertDownloadUtil.CertificateResult lastCertResult = CertDownloadUtil.getLastCertificateResult();
+        if (lastCertResult != null) {
+            Credit.init(AppContext.context, AppContext.KERNEL_DEBUG,
+                    lastCertResult.getCertificatePem(),
+                    lastCertResult.getCertificatePriKeyPem(),
+                    lastCertResult.getCotsIntermediatePem(),
+                    lastCertResult.getPuckFullChainPem());
+        }
+        else {*/
+            Credit.init(AppContext.context, AppContext.KERNEL_DEBUG);
+      //  }
+    }
+
     /**
      * Decides how to recover from a failed transaction: retry on the same interface, initiate a
      * technical fallback, or surface the failure to the integrator.
@@ -1437,7 +1579,6 @@ public class Puck1000Controller implements TerminalController {
         Timber.tag(TAG).e("createTxnRequestJson: %s", response);
         return response;
     }
-
     /**
      * Restricts the card interfaces the terminal may poll. After a technical fallback only the
      * magnetic stripe reader is allowed, otherwise the transaction could be re-attempted on the

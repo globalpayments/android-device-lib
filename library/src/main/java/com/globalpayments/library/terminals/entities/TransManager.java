@@ -4,7 +4,6 @@ import static com.globalpayments.library.utilities.NetworkUtils.isNetworkUnavail
 
 import android.content.Context;
 import android.text.TextUtils;
-
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
@@ -48,11 +47,8 @@ import com.tsys.payments.library.utils.LibraryConfigHelper;
 import com.tsys.payments.library.utils.ReceiptHelper;
 import com.tsys.payments.transaction.BuildConfig;
 import com.tsys.payments.transaction.SurchargeCalculation;
-
 import org.jetbrains.annotations.NotNull;
-
 import timber.log.Timber;
-
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -112,7 +108,6 @@ public class TransManager implements ITransactionManager, IDisposable {
 
     private TransManager() {
     }
-
     public static TransManager getInstance() {
         if (instance == null) {
             Class<TransManager> clazz = TransManager.class;
@@ -156,10 +151,50 @@ public class TransManager implements ITransactionManager, IDisposable {
     /**
      * PROPERTIES
      **/
-    @Override
-    public void getAvailableTerminalVersions(@NonNull TerminalUpdateType terminalUpdateType, @Nullable Map<String, String> credentials, @NotNull AvailableTerminalVersionsListener availableTerminalVersionsListener) {
+    public void getAvailableTerminalVersions(TerminalUpdateType terminalUpdateType, Map<String, String> credentials, final AvailableTerminalVersionsListener availableTerminalVersionsListener) {
+        Timber.d("[TransactionManager] getAvailableTerminalVersions() called with terminalUpdateType=%s", new Object[]{terminalUpdateType});
+        if (this.terminalController != null) {
+            this.terminalController.getAvailableTerminalVersions(terminalUpdateType, credentials, new AvailableVersionsListener() {
+                public void onAvailableTerminalVersionsReceived(TerminalUpdateType type, List<String> versions) {
+                    availableTerminalVersionsListener.onAvailableTerminalVersionsReceived(type, versions);
+                }
+                public void onTerminalVersionInfoError(final TerminalError error, final String message) {
+                    availableTerminalVersionsListener.onTerminalVersionInfoError(new Error() {
+                        public ErrorType getType() {
+                            switch (error) {
+                                case INITIALIZATION_ERROR:
+                                    return ErrorType.NOT_INITIALIZED;
+                                case CONFIGURATION_ERROR:
+                                    return ErrorType.INVALID_DATA;
+                                case BATTERY_TOO_LOW:
+                                case UPDATE_NOT_REQUIRED:
+                                case DEVICE_COMM_ERROR:
+                                case SERVER_COMM_ERROR:
+                                default:
+                                    return ErrorType.TERMINAL_ERROR;
+                            }
+                        }
 
+                        public String getMessage() {
+                            return message;
+                        }
+                    });
+                }
+            });
+        } else {
+            Timber.e("Cannot retrieve available versions. mTerminalController is not initialized");
+            availableTerminalVersionsListener.onTerminalVersionInfoError(new Error() {
+                public ErrorType getType() {
+                    return ErrorType.TERMINAL_ERROR;
+                }
+
+                public String getMessage() {
+                    return "Terminal is not initialized";
+                }
+            });
+        }
     }
+
 
     private CommercialCardDataField[] getNecessaryCommercialFieldsToRequest() {
         Timber.d("getNecessaryCommercialFieldsToRequest() called");
@@ -1475,6 +1510,7 @@ public class TransManager implements ITransactionManager, IDisposable {
 
                 @Override
                 public void onTerminalUpdateSuccess() {
+                    Timber.d(TAG, "onTerminalUpdateSuccess: Terminal update successful");
                     updateTerminalListener.onTerminalUpdateSuccess();
                 }
 
@@ -1500,6 +1536,7 @@ public class TransManager implements ITransactionManager, IDisposable {
 
                         @Override
                         public String getMessage() {
+                            Timber.d(TAG, "getMessage: error: " + error + ", message: " + message);
                             if (error == TerminalError.CONFIGURATION_ERROR) {
                                 return "OTA EMV Failed - "+ message;
                             }
@@ -3134,7 +3171,6 @@ public class TransManager implements ITransactionManager, IDisposable {
                     public ErrorType getType() {
                         return error.equals(TerminalError.BT_READER_ALREADY_PAIRED) ? ErrorType.TERMINAL_ERROR : ErrorType.INVALID_DATA;
                     }
-
                     public String getMessage() {
                         return error.equals(TerminalError.BT_READER_ALREADY_PAIRED) ? "The bluetooth reader is currently paired to another device" : message;
                     }

@@ -18,13 +18,18 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.View;
 
 import com.globalpayments.library.terminals.AvailableTerminalVersionsListener;
+import com.globalpayments.library.terminals.ConnectionConfig;
 import com.globalpayments.library.terminals.UpdateTerminalListener;
+import com.globalpayments.library.terminals.enums.ConnectionMode;
 import com.globalpayments.library.terminals.enums.TerminalUpdateType;
+import com.globalpayments.library.terminals.puck1000.Puck1000Device;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -43,6 +48,8 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
     private View checkFirmwareButton;
     private View checkKernelButton;
     private View rkiButton;
+    private boolean isPuckFirmwareUpdateInProgress;
+    private TerminalUpdateType pendingStoragePermissionUpdateType=TerminalUpdateType.CONFIG;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -58,7 +65,7 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
         checkKernelButton.setOnClickListener(this);
         rkiButton.setOnClickListener(this);
         otaEmvButton.setOnClickListener(this);
-        updatePuckOnlyButtonVisibility();
+        updatePuckOnlyButtonVisibility(isPuckConnected());
 
         if (MainActivity.mobyDevice != null) {
             MainActivity.mobyDevice.setAvailableTerminalVersionsListener(this);
@@ -67,7 +74,7 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
             MainActivity.c2XDevice.setAvailableTerminalVersionsListener(this);
             MainActivity.c2XDevice.setUpdateTerminalListener(this);
         } else if (MainActivity.puck1000Device != null) {
-//            MainActivity.puck1000Device.setAvailableTerminalVersionsListener(this);
+            MainActivity.puck1000Device.setAvailableTerminalVersionsListener(this);
             MainActivity.puck1000Device.setUpdateTerminalListener(this);
 
         }
@@ -76,7 +83,7 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
     @Override
     protected void onResume() {
         super.onResume();
-        updatePuckOnlyButtonVisibility();
+        updatePuckOnlyButtonVisibility(isPuckConnected());
     }
 
     private boolean isPuckConnected() {
@@ -87,24 +94,21 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
         view.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
-    private void updatePuckOnlyButtonVisibility() {
-        boolean puckConnected = isPuckConnected();
+    private void updatePuckOnlyButtonVisibility( boolean puckConnected) {
 
-        // Puck only supports OTA EMV for now.
-        setVisible(otaEmvButton, puckConnected);
-
-        // Non-puck flows: firmware, kernel, and RKI.
-        boolean showNonPuckOptions = !puckConnected;
-        setVisible(checkFirmwareButton, showNonPuckOptions);
-        setVisible(checkKernelButton, showNonPuckOptions);
-        setVisible(rkiButton, showNonPuckOptions);
+        // Puck only supports OTA Firmware for now.
+        setVisible(otaEmvButton, !puckConnected);
+        setVisible(checkFirmwareButton, true);
+        setVisible(rkiButton, !puckConnected);
+        setVisible(checkKernelButton, !puckConnected);
     }
 
     @Override
     public void onClick(View view) {
         if (view.getId() == R.id.check_firmware_button) {
             if ((MainActivity.mobyDevice == null || !MainActivity.mobyDevice.isConnected()) &&
-                    (MainActivity.c2XDevice == null || !MainActivity.c2XDevice.isConnected())) {
+                    (MainActivity.c2XDevice == null || !MainActivity.c2XDevice.isConnected()) &&
+            (MainActivity.puck1000Device == null || !MainActivity.puck1000Device.isConnected())) {
                 showAlertDialog(getString(R.string.error), getString(R.string.error_device_not_connected_ota));
                 return;
             }
@@ -113,12 +117,20 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
 
             if (MainActivity.mobyDevice != null) {
                 MainActivity.mobyDevice.getAvailableTerminalVersions(TerminalUpdateType.FIRMWARE);
-            } else {
+            } else if (MainActivity.c2XDevice != null) {
                 MainActivity.c2XDevice.getAvailableTerminalVersions(TerminalUpdateType.FIRMWARE);
+            } else {
+                if (isPuckConnected()) {
+                    startOtaEmvUpdate(TerminalUpdateType.FIRMWARE);
+                } else {
+                    showAlertDialog(getString(R.string.error), getString(R.string.error_device_not_connected_ota));
+                }
             }
         } else if (view.getId() == R.id.check_kernel_button) {
+
             if ((MainActivity.mobyDevice == null || !MainActivity.mobyDevice.isConnected()) &&
-                    (MainActivity.c2XDevice == null || !MainActivity.c2XDevice.isConnected())) {
+                    (MainActivity.c2XDevice == null || !MainActivity.c2XDevice.isConnected()) &&
+                    (MainActivity.puck1000Device == null || !MainActivity.puck1000Device.isConnected())) {
                 showAlertDialog(getString(R.string.error), getString(R.string.error_device_not_connected_ota));
                 return;
             }
@@ -150,11 +162,10 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
                 showAlertDialog(getString(R.string.error), getString(R.string.error_device_not_connected_ota));
                 return;
             }
-
             if (hasAllStoragePermissions()) {
-                startOtaEmvUpdate();
+                startOtaEmvUpdate(TerminalUpdateType.CONFIG);
             } else {
-                requestStoragePermissions();
+                requestStoragePermissions(TerminalUpdateType.CONFIG);
             }
         }
     }
@@ -171,7 +182,8 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
                         == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void requestStoragePermissions() {
+    private void requestStoragePermissions(TerminalUpdateType updateType) {
+        pendingStoragePermissionUpdateType = updateType;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // MANAGE_EXTERNAL_STORAGE requires a Settings redirect on Android 11+
             new AlertDialog.Builder(this)
@@ -212,7 +224,7 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
                 }
             }
             if (allGranted) {
-                startOtaEmvUpdate();
+                startOtaEmvUpdate(pendingStoragePermissionUpdateType);
             } else {
                 showAlertDialog(getString(R.string.error),
                         "Storage permission is required for OTA EMV update.");
@@ -226,7 +238,7 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
         if (requestCode == REQUEST_MANAGE_STORAGE) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                     && Environment.isExternalStorageManager()) {
-                startOtaEmvUpdate();
+                startOtaEmvUpdate(pendingStoragePermissionUpdateType);
             } else {
                 showAlertDialog(getString(R.string.error),
                         "All-files access permission is required for OTA EMV update.");
@@ -234,54 +246,97 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
         }
     }
 
-    private void startOtaEmvUpdate() {
-        terminalUpdateType = TerminalUpdateType.CONFIG;
-        showProgress(this, getString(R.string.ota_emv), "Starting OTA EMV update...", 0);
-        // Run updateTerminal on background thread to prevent UI blocking
+    private void startOtaEmvUpdate(TerminalUpdateType updateType) {
+
+        if(updateType==TerminalUpdateType.FIRMWARE){
+            showProgress(this, getString(R.string.ota_emv), "Starting OTA Firmware update...", 0);
+            MainActivity.puck1000Device.getAvailableTerminalVersions(updateType);
+        } else{
+            terminalUpdateType = TerminalUpdateType.CONFIG;
+            showProgress(this, getString(R.string.ota_emv), "Starting OTA EMV update...", 0);
+          //  doOtaEmvUpdate();
+        }
+          /*  // Run updateTerminal on background thread to prevent UI blocking
         new Thread(() -> {
             MainActivity.puck1000Device.updateTerminal(TerminalUpdateType.CONFIG, null);
-        }).start();
+        }).start();*/
+    }
+
+    private void reconnectPuckAfterFirmwareUpdate() {
+        final ConnectionConfig reconnectConfig = MainActivity.puck1000LastConnectionConfig;
+        if (reconnectConfig == null) {
+            showAlertDialog("Reconnect Error",
+                    "Firmware update completed, but reconnect configuration is unavailable.");
+            return;
+        }
+
+        new Handler(Looper.getMainLooper()).postDelayed(() -> runOnUiThread(() -> {
+            new AlertDialog.Builder(OTAUpdateActivity.this)
+                    .setTitle("Reconnect PUCK 1000")
+                    .setMessage("Firmware update completed. Please connect to the device again.")
+                    .setCancelable(false)
+                    .setPositiveButton("Reconnect", (dialog, which) -> {
+                        try {
+                            if (MainActivity.puck1000Device != null && MainActivity.puck1000Device.isConnected()) {
+                                MainActivity.puck1000Device.disconnect();
+                            }
+                            MainActivity.puck1000Device = new Puck1000Device(getApplicationContext(), reconnectConfig);
+                            MainActivity.puck1000LastConnectionConfig = reconnectConfig;
+                            MainActivity.clearPuckTerminalDetails();
+
+                            Intent puck1000UsbIntent = new Intent(OTAUpdateActivity.this, BluetoothActivity.class);
+                            puck1000UsbIntent.putExtra(BluetoothActivity.EXTRA_FIRMWARE_UPDATE_RECONNECT, true);
+                            puck1000UsbIntent.putExtra(BluetoothActivity.EXTRA_CONNECTION_MODE, ConnectionMode.USB);
+                            puck1000UsbIntent.putExtra(BluetoothActivity.EXTRA_IS_PUCK1000, true);
+                            startActivity(puck1000UsbIntent);
+                            finish();
+                        } catch (Exception e) {
+                            showAlertDialog("Reconnect Error",
+                                    "Firmware update completed, but reconnect failed - " + e.getMessage());
+                        }
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+        }), 2000);
     }
 
     @Override
     public void onAvailableTerminalVersionsReceived(TerminalUpdateType type, List<String> versions) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                hideProgress();
-                if (type == TerminalUpdateType.FIRMWARE) {
-                    AlertDialog d = Dialogs.showListDialog("Available firmware versions",
-                            OTAUpdateActivity.this, versions.toArray(new String[0]),
-                            new DialogInterface.OnClickListener() {
-                                @Override
-                                public void onClick(final DialogInterface dialogInterface, int i) {
-                                    terminalUpdateType = TerminalUpdateType.FIRMWARE;
-                                    showProgress(OTAUpdateActivity.this, "Updating", "Updating firmware...", 0);
-                                    if (MainActivity.mobyDevice != null) {
-                                        MainActivity.mobyDevice.updateTerminal(TerminalUpdateType.FIRMWARE, null);
-                                    } else {
-                                        MainActivity.c2XDevice.updateTerminal(TerminalUpdateType.FIRMWARE, versions.get(i));
-                                    }
-                                }
-                            });
-                } else {
-                    AlertDialog d = Dialogs.showListDialog("Available kernel versions",
-                            OTAUpdateActivity.this, versions.toArray(new String[0]),
-                            new DialogInterface.OnClickListener() {
-                                @Override
-                                public void onClick(final DialogInterface dialogInterface, int i) {
-                                    terminalUpdateType = TerminalUpdateType.CONFIG;
-                                    showProgress(OTAUpdateActivity.this, "Updating", "Updating kernel...", 0);
-                                    if (MainActivity.mobyDevice != null) {
-                                        MainActivity.mobyDevice.updateTerminal(TerminalUpdateType.CONFIG, versions.get(i));
-                                    } else {
-                                        MainActivity.c2XDevice.updateTerminal(TerminalUpdateType.CONFIG, versions.get(i));
-                                    }
-                                }
-                            });
-                }
-
+        Timber.d(TAG, "onAvailableTerminalVersionsReceived: type=%s, versions=%s", type, versions);
+        runOnUiThread(() -> {
+            hideProgress();
+            Timber.d(TAG, "running onAvailableTerminalVersionsReceived: type=%s, versions=%s", type, versions);
+            if (type == TerminalUpdateType.FIRMWARE) {
+               Dialogs.showListDialog("Available firmware versions",
+                        OTAUpdateActivity.this, versions.toArray(new String[0]),
+                        (dialogInterface, i) -> {
+                            terminalUpdateType = TerminalUpdateType.FIRMWARE;
+                            showProgress(OTAUpdateActivity.this, "Updating", "Updating firmware...", 0);
+                            if (MainActivity.mobyDevice != null) {
+                                MainActivity.mobyDevice.updateTerminal(TerminalUpdateType.FIRMWARE, null);
+                            } else if(MainActivity.c2XDevice != null) {
+                                MainActivity.c2XDevice.updateTerminal(TerminalUpdateType.FIRMWARE, versions.get(i));
+                            }else if(MainActivity.puck1000Device != null){
+                                isPuckFirmwareUpdateInProgress = true;
+                                MainActivity.puck1000Device.updateTerminal(TerminalUpdateType.FIRMWARE, versions.get(i));
+                            }else{
+                                showAlertDialog("Error", "No device connected for firmware update.");
+                            }
+                        });
+            } else {
+                Dialogs.showListDialog("Available kernel versions",
+                        OTAUpdateActivity.this, versions.toArray(new String[0]),
+                        (dialogInterface, i) -> {
+                            terminalUpdateType = TerminalUpdateType.CONFIG;
+                            showProgress(OTAUpdateActivity.this, "Updating", "Updating kernel...", 0);
+                            if (MainActivity.mobyDevice != null) {
+                                MainActivity.mobyDevice.updateTerminal(TerminalUpdateType.CONFIG, versions.get(i));
+                            } else {
+                                MainActivity.c2XDevice.updateTerminal(TerminalUpdateType.CONFIG, versions.get(i));
+                            }
+                        });
             }
+
         });
     }
 
@@ -291,20 +346,40 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
             @Override
             public void run() {
                 hideProgress();
-                Timber.e(TAG, "onTerminalVersionInfoError: " + error.getMessage());
+                Timber.e(TAG, "onTerminalVersionInfoError: %s", error.getMessage());
+                showAlertDialog("Firmware Update", error.getMessage());
             }
         });
     }
 
     @Override
     public void onProgress(@Nullable Double completionPercentage, @Nullable String progressMessage) {
-        Log.d(TAG, "onProgress - " + completionPercentage + ", " + progressMessage);
-        if (terminalUpdateType == TerminalUpdateType.RKI
+        Timber.tag(TAG).d("onProgress - " + completionPercentage + ", " + progressMessage);
+      /*  if (terminalUpdateType == TerminalUpdateType.RKI
                 && completionPercentage != null
                 && completionPercentage <= 1) {
             showProgress(OTAUpdateActivity.this, "Injecting", "Injecting Keys...", 0);
         }
-        updateProgress(completionPercentage, progressMessage);
+        updateProgress(completionPercentage, progressMessage);*/
+        Timber.tag(TAG).d("onProgress - " + completionPercentage + ", " + progressMessage);
+        final Double normalizedProgress;
+        if (completionPercentage == null) {
+            normalizedProgress = null;
+        } else if (completionPercentage > 0 && completionPercentage <= 1) {
+            normalizedProgress = completionPercentage * 100d; // handle 0..1 scale
+        } else {
+            normalizedProgress = completionPercentage;
+        }
+
+        runOnUiThread(() -> {
+            if (terminalUpdateType == TerminalUpdateType.RKI
+                    && normalizedProgress != null
+                    && normalizedProgress <= 1) {
+                showProgress(OTAUpdateActivity.this, "Injecting", "Injecting Keys...", 0);
+            }
+            updateProgress(normalizedProgress, progressMessage);
+        });
+
     }
 
     @Override
@@ -312,7 +387,11 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
         runOnUiThread(() -> {
             String msg = "";
             hideProgress();
-            if(terminalUpdateType != TerminalUpdateType.RKI &&
+            if (terminalUpdateType == TerminalUpdateType.FIRMWARE && isPuckFirmwareUpdateInProgress) {
+                reconnectPuckAfterFirmwareUpdate();
+                isPuckFirmwareUpdateInProgress = false;
+                return;
+            } else if(terminalUpdateType != TerminalUpdateType.RKI &&
                     (terminalUpdateType != TerminalUpdateType.CONFIG && MainActivity.mobyDevice != null)) {
                 if (MainActivity.mobyDevice != null) {
                     MainActivity.mobyDevice.disconnect();
@@ -323,6 +402,7 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
             } else {
                 msg = "Terminal successfully updated.";
             }
+            isPuckFirmwareUpdateInProgress = false;
             showAlertDialog("Update Success", msg);
         });
     }
@@ -330,6 +410,7 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
     @Override
     public void onTerminalUpdateError(Error error) {
         runOnUiThread(() -> {
+            isPuckFirmwareUpdateInProgress = false;
             hideProgress();
             showAlertDialog("Update Error", "Terminal failed to update - " + error.getMessage());
         });

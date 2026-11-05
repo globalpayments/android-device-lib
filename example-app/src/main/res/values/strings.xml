@@ -173,4 +173,5 @@
     <string name="terminal_info_kernel_label">Kernel Version</string>
     <string name="terminal_info_battery_level_label">Battery Level</string>
     <string name="terminal_info_not_available">Not available</string>
+    <string name="firmware_update">Firmware update</string>
 </resources>

@@ -3,19 +3,20 @@ package com.example.app;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.os.Bundle;
-import android.util.Log;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.Spinner;
 import com.globalpayments.library.terminals.enums.ConnectionMode;
 import com.globalpayments.library.terminals.puck1000.mutualauth.MutualAuthEnvironment;
+import timber.log.Timber;
 import static com.example.app.Dialogs.showProgress;
 
 public class BluetoothActivity extends BaseActivity implements View.OnClickListener {
 
     private static final String TAG = "BluetoothActivity";
 
+    public static final String EXTRA_FIRMWARE_UPDATE_RECONNECT = "EXTRA_FIRMWARE_UPDATE_RECONNECT";
     public static final String EXTRA_CONNECTION_MODE = "EXTRA_CONNECTION_MODE";
     public static final String EXTRA_IS_PUCK1000 = "EXTRA_IS_PUCK1000";
 
@@ -23,7 +24,6 @@ public class BluetoothActivity extends BaseActivity implements View.OnClickListe
     private Button reconnectButton;
     private Button connectButton;
     private Spinner deviceTypeSpinner;
-    private View deviceTypeContainer;
     private boolean isPuck1000;
 
     @Override
@@ -38,7 +38,7 @@ public class BluetoothActivity extends BaseActivity implements View.OnClickListe
         reconnectButton = findViewById(R.id.reconnect_button);
         connectButton = findViewById(R.id.connect_button);
         deviceTypeSpinner = findViewById(R.id.device_type_spinner);
-        deviceTypeContainer = findViewById(R.id.device_type_container);
+        View deviceTypeContainer = findViewById(R.id.device_type_container);
 
         ArrayAdapter<CharSequence> deviceTypeAdapter = ArrayAdapter.createFromResource(
                 this, R.array.device_type_options, android.R.layout.simple_spinner_item);
@@ -75,6 +75,10 @@ public class BluetoothActivity extends BaseActivity implements View.OnClickListe
                 deviceTypeContainer.setVisibility(View.VISIBLE);
             }
         }
+
+        if (getIntent().getBooleanExtra(EXTRA_FIRMWARE_UPDATE_RECONNECT, false)) {
+            handlePuckConnection();
+        }
     }
 
     /**
@@ -96,8 +100,8 @@ public class BluetoothActivity extends BaseActivity implements View.OnClickListe
 
     /**
      * Update the reconnect button text and enabled status.
-     * @param enabled
-     * @param deviceName
+     * @param enabled Whether the reconnect button should be enabled/disabled.
+     * @param deviceName The name of the device to display on the button.
      */
     private void updateReconnectButton(boolean enabled, String deviceName) {
         //update enabled
@@ -124,25 +128,37 @@ public class BluetoothActivity extends BaseActivity implements View.OnClickListe
             String previousDevice = sharedPreferences.getString(MainActivity.BLUETOOTH_NAME, null);
             String previousAddress = sharedPreferences.getString(MainActivity.BLUETOOTH_ADDRESS, null);
 
-            if(MainActivity.c2XDevice != null) {
+            if (MainActivity.c2XDevice != null) {
                 MainActivity.c2XDevice.connect(previousAddress);
             } else {
                 MainActivity.mobyDevice.connect(previousAddress);
             }
 
-            Log.d(TAG, "bluetooth device connect - " + previousDevice);
+            Timber.tag(TAG).d("bluetooth device connect - %s", previousDevice);
 
             //update connection status
             updateConnectionStatus("Connecting - " + previousDevice,
                     false);
         } else if (view.getId() == R.id.connect_button) {
             if (isPuck1000) {
-                // PUCK1000: ask whether to enable Mutual Authentication before connecting.
-                showMutualAuthPrompt();
+                handlePuckConnection();
             } else if (MainActivity.mobyDevice != null) {
                 updateConnectionStatus("Connecting USB", false);
                 showProgress(this, "Connecting", "Connecting to device using USB", null);
                 MainActivity.mobyDevice.initialize();
+            }
+        }
+    }
+
+    private void handlePuckConnection() {
+        if (isPuck1000) {
+            if (MainActivity.puck1000LastConnectionConfig == null) {
+                // PUCK1000: ask whether to enable Mutual Authentication before connecting.
+                showMutualAuthPrompt();
+            } else {
+                deviceTypeSpinner.setSelection(MutualAuthEnvironment.PVT.getUrl().equals(
+                        MainActivity.puck1000LastConnectionConfig.getPuckMutualAuthCertUrl()) ? 1 : 0);
+                connectPuckUsb(MainActivity.puck1000LastConnectionConfig.isPuckMutualAuthEnabled());
             }
         }
     }
@@ -179,7 +195,7 @@ public class BluetoothActivity extends BaseActivity implements View.OnClickListe
                     ? MutualAuthEnvironment.PVT
                     : MutualAuthEnvironment.DVT_EVT;
             MainActivity.puck1000Device.setMutualAuthEnvironment(environment);
-            Log.d(TAG, "Mutual Auth environment: " + environment);
+            Timber.tag(TAG).d("Mutual Auth environment: %s", environment);
         }
         updateConnectionStatus("Connecting USB", false);
         showProgress(this, "Connecting", "Connecting to device using USB", null);

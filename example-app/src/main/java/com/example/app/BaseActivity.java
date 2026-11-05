@@ -254,7 +254,7 @@ public abstract class BaseActivity extends AppCompatActivity {
         startActivity(Intent.createChooser(emailIntent, "Send email using"));
     }
 
-    protected void disconnectEvent() {
+    protected void disconnectEvent(DeviceType deviceType) {
         //let children activities override if needed
     }
 
@@ -363,6 +363,7 @@ public abstract class BaseActivity extends AppCompatActivity {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
+                    hideProgress();
                     Toast.makeText(getApplicationContext(), "Connected - " +
                             terminalInfo.getSerialNumber(), Toast.LENGTH_LONG).show();
                     updateConnectionStatus("Connected - " + terminalInfo.getSerialNumber(),
@@ -396,7 +397,7 @@ public abstract class BaseActivity extends AppCompatActivity {
                 public void run() {
                     Toast.makeText(getApplicationContext(), "Disconnected", Toast.LENGTH_LONG).show();
                     updateConnectionStatus("Disconnected", false);
-                    disconnectEvent();
+                    disconnectEvent(DeviceType.MOBY);
                 }
             });
         }
@@ -509,6 +510,7 @@ public abstract class BaseActivity extends AppCompatActivity {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
+                    hideProgress();
                     Toast.makeText(getApplicationContext(), "Connected - " +
                             terminalInfo.getSerialNumber(), Toast.LENGTH_LONG).show();
                     updateConnectionStatus("Connected - " + terminalInfo.getSerialNumber(),
@@ -539,7 +541,7 @@ public abstract class BaseActivity extends AppCompatActivity {
                 public void run() {
                     Toast.makeText(getApplicationContext(), "Disconnected", Toast.LENGTH_LONG).show();
                     updateConnectionStatus("Disconnected", false);
-                    disconnectEvent();
+                    disconnectEvent(DeviceType.C2X_C3X);
                 }
             });
         }
@@ -580,6 +582,7 @@ public abstract class BaseActivity extends AppCompatActivity {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
+                    hideProgress();
                     Toast.makeText(getApplicationContext(), "Connected - " + terminalInfo.getSerialNumber(), Toast.LENGTH_LONG).show();
                     updateConnectionStatus("Connected - " + terminalInfo.getSerialNumber(), false);
                     if (shouldCloseAfterConnect()) {
@@ -600,7 +603,7 @@ public abstract class BaseActivity extends AppCompatActivity {
                 public void run() {
                     Toast.makeText(getApplicationContext(), "Disconnected", Toast.LENGTH_LONG).show();
                     updateConnectionStatus("Disconnected", false);
-                    disconnectEvent();
+                    disconnectEvent(DeviceType.PUCK1000);
                 }
             });
         }
@@ -709,5 +712,12 @@ public abstract class BaseActivity extends AppCompatActivity {
         }else{
             return null;
         }
+    }
+
+    enum DeviceType {
+        C2X_C3X,
+        MOBY,
+        PUCK1000,
+        All
     }
 }

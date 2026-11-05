@@ -16,6 +16,7 @@ import androidx.annotation.Nullable;
 import com.castles.credit.constant.Host;
 import com.castles.credit.credit.Credit;
 import com.globalpayments.library.BuildConfig;
+import com.globalpayments.library.terminals.AvailableTerminalVersionsListener;
 import com.globalpayments.library.terminals.ConnectionConfig;
 import com.globalpayments.library.terminals.DeviceListener;
 import com.globalpayments.library.terminals.IDevice;
@@ -72,6 +73,7 @@ public class Puck1000Device implements IDevice {
     private boolean mutualAuthEnabled;
     private String mutualAuthCertUrl;
 
+    private AvailableTerminalVersionsListener availableTerminalVersionsListener;
     public Puck1000Device(Context context) { this.applicationContext = context; }
     public Puck1000Device(Context context, ConnectionConfig config) throws Exception {
         this.applicationContext = context;
@@ -434,6 +436,9 @@ public class Puck1000Device implements IDevice {
         connectionConfig.setEnvironment(isDebugMode ? Environment.TEST : Environment.PRODUCTION);
         LibraryConfigHelper.setDebugMode(isDebugMode);
     }
+    public void setAvailableTerminalVersionsListener(AvailableTerminalVersionsListener availableTerminalVersionsListener) {
+        this.availableTerminalVersionsListener = availableTerminalVersionsListener;
+    }
 
     /** Implementations **/
     protected class ConnectionListenerImpl implements ConnectionListener {
@@ -496,8 +501,6 @@ public class Puck1000Device implements IDevice {
     }
 
 
-
-
     public void updateTerminal(@NonNull com.globalpayments.library.terminals.enums.TerminalUpdateType terminalUpdateType,
                                @Nullable String version) {
         if (!transactionManager.isInitialized()) {
@@ -508,15 +511,17 @@ public class Puck1000Device implements IDevice {
             Log.e(TAG, "UpdateTerminalListener is null, please set a valid listener.");
             return;
         }
-
-        com.tsys.payments.library.enums.TerminalUpdateType updateType =
-                com.tsys.payments.library.enums.TerminalUpdateType.FIRMWARE;
-        if (terminalUpdateType == com.globalpayments.library.terminals.enums.TerminalUpdateType.CONFIG) {
+        TerminalUpdateType updateType = null;
+        if (terminalUpdateType == com.globalpayments.library.terminals.enums.TerminalUpdateType.FIRMWARE) {
+            updateType = com.tsys.payments.library.enums.TerminalUpdateType.FIRMWARE;
+        } else if (terminalUpdateType == com.globalpayments.library.terminals.enums.TerminalUpdateType.CONFIG) {
             updateType = com.tsys.payments.library.enums.TerminalUpdateType.KERNEL;
         } else if (terminalUpdateType == com.globalpayments.library.terminals.enums.TerminalUpdateType.RKI) {
             updateType = com.tsys.payments.library.enums.TerminalUpdateType.RKI;
+        } else {
+            Log.e(TAG, "Invalid terminal update type: " + terminalUpdateType);
+            return;
         }
-
         transactionManager.updateTerminal(updateType, null, version, new UpdateTerminalListenerImpl());
     }
 
@@ -742,4 +747,50 @@ public class Puck1000Device implements IDevice {
         safListener = null;
         transactionListener = null;
     }
+    public void getAvailableTerminalVersions(com.globalpayments.library.terminals.enums.TerminalUpdateType terminalUpdateType) {
+        if (!transactionManager.isInitialized()) {
+            Log.e(TAG, "TransactionManager not initialized, please connect to device first.");
+            return;
+        }
+        if (availableTerminalVersionsListener == null) {
+            Log.e(TAG, "AvailableTerminalVersionsListener is null, please set a valid listener.");
+            return;
+        }
+        Timber.d("getAvailableTerminalVersions() called with terminalUpdateType=%s", terminalUpdateType);
+        TerminalUpdateType updateType;
+        if (terminalUpdateType == com.globalpayments.library.terminals.enums.TerminalUpdateType.CONFIG) {
+            updateType = com.tsys.payments.library.enums.TerminalUpdateType.KERNEL;
+        }else{
+            updateType =
+                    com.tsys.payments.library.enums.TerminalUpdateType.FIRMWARE;
+        }
+        transactionManager.getAvailableTerminalVersions(updateType, null, new Puck1000Device.AvailableTerminalVersionsListenerImpl());
+    }
+
+    protected class AvailableTerminalVersionsListenerImpl
+            implements com.tsys.payments.library.terminal.AvailableTerminalVersionsListener {
+
+        @Override
+        public void onAvailableTerminalVersionsReceived(com.tsys.payments.library.enums.TerminalUpdateType type,
+                                                        List<String> versions) {
+            if (availableTerminalVersionsListener != null) {
+                Timber.d("onAvailableTerminalVersionsReceived: type=%s, versions=%s", type, versions);
+                com.globalpayments.library.terminals.enums.TerminalUpdateType updateType = com.globalpayments.library.terminals.enums.TerminalUpdateType.FIRMWARE;
+                if (type == com.tsys.payments.library.enums.TerminalUpdateType.KERNEL) {
+                    updateType = com.globalpayments.library.terminals.enums.TerminalUpdateType.CONFIG;
+                }
+                availableTerminalVersionsListener.onAvailableTerminalVersionsReceived(updateType, versions);
+            }
+        }
+
+        @Override
+        public void onTerminalVersionInfoError(Error error) {
+            if (availableTerminalVersionsListener != null) {
+                java.lang.Error err = new java.lang.Error(error.getMessage());
+                availableTerminalVersionsListener.onTerminalVersionInfoError(err);
+            }
+        }
+    }
+
+
 }

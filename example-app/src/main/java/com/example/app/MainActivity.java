@@ -49,6 +49,7 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
     public static C2XDevice c2XDevice;
     public static MobyDevice mobyDevice;
     public static Puck1000Device puck1000Device;
+    public static ConnectionConfig puck1000LastConnectionConfig;
     public static String firmwareVersion;
     public static String kernelVersion;
     public static String terminalType;
@@ -205,10 +206,10 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
     }
 
     @Override
-    protected void disconnectEvent() {
-        super.disconnectEvent();
+    protected void disconnectEvent(DeviceType deviceType) {
+        super.disconnectEvent(deviceType);
         startCounter = 1;
-        showHideButtonDisplay(false, DeviceType.MOBY);
+        showHideButtonDisplay(false, deviceType);
     }
 
     private void showHideButtonDisplay(boolean isVisible, DeviceType type) {
@@ -261,6 +262,9 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
     protected void onDestroy() {
         if (c2XDevice != null) {
             c2XDevice.cancelScan();
+        }
+        if (puck1000Device == null) {
+            puck1000LastConnectionConfig = null;
         }
         super.onDestroy();
     }
@@ -347,16 +351,14 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
                 showAlertDialog(getString(R.string.error), getString(R.string.error_credentials_null));
                 return;
             }
-            try{
-                if(puck1000Device == null) {
+            try {
+                if (puck1000Device == null) {
                     puck1000Device = new Puck1000Device(getApplicationContext(), getConnectionConfig(ConnectionMode.USB));
-                }
-                else {
+                } else {
                     puck1000Device.setConnectionConfig(getConnectionConfig(ConnectionMode.USB));
                 }
                 clearPuckTerminalDetails();
-            }
-            catch(Exception e) {
+            } catch (Exception e) {
                 showAlertDialog(getString(R.string.configuration_error), e.getMessage());
                 return;
             }
@@ -420,7 +422,7 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
                 startCounter = 1;
                 showHideButtonDisplay(false, DeviceType.PUCK1000);
             } else {
-                showHideButtonDisplay(false, DeviceType.MOBY);
+                showHideButtonDisplay(false, DeviceType.All);
             }
         } else if (view.getId() == R.id.saf_switch) {
             if (safSwitch.isChecked()) {
@@ -579,18 +581,13 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
         Complete
     }
 
-    enum DeviceType {
-        C2X_C3X,
-        MOBY,
-        PUCK1000
-    }
-
     public static void setPuckTerminalDetails(TerminalInfo terminalInfo) {
         if (terminalInfo == null) {
             clearPuckTerminalDetails();
             return;
         }
 
+        puck1000LastConnectionConfig = puck1000Device.getConnectionConfig();
         terminalType = asDisplayString(terminalInfo.getTerminalType());
         terminalSerialNumber = terminalInfo.getSerialNumber();
         terminalAppName = terminalInfo.getAppName();
@@ -617,4 +614,5 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
         kernelVersion = null;
         terminalBatteryLevel = null;
     }
+
 }
