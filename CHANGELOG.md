@@ -2,6 +2,20 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [2.2.2] - 2026-11-19
+ 
+### Added
+- Added setDefaultBeepEnabled(boolean) / isDefaultBeepEnabled() on Puck1000Device to control the card-read beep the SDK plays itself (AH-3389).
+- Custom logging support for Puck 1000 devices.
+- Support to determine the device firmware environment (Puck 1000).
+
+### Changed
+- Updated functionality for SAF DB items after successful upload with response code, response message, and gateway transaction ID (AH-3445).
+
+### Fixed
+- Fixed issue with being able to toggle on/off SAF between connections (AH-3444).
+
+
 ## [2.2.1] - 2026-11-05
  
 ### Added

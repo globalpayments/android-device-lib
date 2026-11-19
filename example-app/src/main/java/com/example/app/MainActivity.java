@@ -354,6 +354,8 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
             try {
                 if (puck1000Device == null) {
                     puck1000Device = new Puck1000Device(getApplicationContext(), getConnectionConfig(ConnectionMode.USB));
+                    // Logs handled via Handler class
+                    puck1000Device.setLogCallback(new ExampleGPLibraryLogHandler());
                 } else {
                     puck1000Device.setConnectionConfig(getConnectionConfig(ConnectionMode.USB));
                 }
@@ -417,6 +419,8 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
                 showHideButtonDisplay(false, DeviceType.C2X_C3X);
             } else if (puck1000Device != null && puck1000Device.isConnected()) {
                 puck1000Device.disconnect();
+                // Remove callback on device disconnect
+                puck1000Device.removeLogCallback();
                 puck1000Device = null;
                 clearPuckTerminalDetails();
                 startCounter = 1;

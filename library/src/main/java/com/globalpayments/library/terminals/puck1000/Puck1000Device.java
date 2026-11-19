@@ -8,7 +8,6 @@ import android.content.IntentFilter;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
-import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -39,6 +38,7 @@ import com.tsys.payments.library.enums.*;
 import com.tsys.payments.library.exceptions.Error;
 import com.tsys.payments.library.exceptions.InitializationException;
 import com.tsys.payments.library.gateway.enums.GatewayType;
+import com.tsys.payments.library.logging.GPLibraryLogger;
 import com.tsys.payments.library.utils.LibraryConfigHelper;
 
 import timber.log.Timber;
@@ -74,7 +74,9 @@ public class Puck1000Device implements IDevice {
     private String mutualAuthCertUrl;
 
     private AvailableTerminalVersionsListener availableTerminalVersionsListener;
+
     public Puck1000Device(Context context) { this.applicationContext = context; }
+
     public Puck1000Device(Context context, ConnectionConfig config) throws Exception {
         this.applicationContext = context;
         this.setConnectionConfig(config);
@@ -195,13 +197,17 @@ public class Puck1000Device implements IDevice {
         databaseConfig = new DatabaseConfig(applicationContext, "puck1000DB", null, safDatabaseConfig, GatewayType.PORTICO);
         safIDs = new ArrayList<>();
     }
+
     public boolean isConnected() {
         return isTransactionManagerConnected();
     }
+
     public void setDeviceListener(DeviceListener deviceListener) { this.deviceListener = deviceListener; }
+
     public void setSafListener(SafListener safListener) {
         this.safListener = safListener;
     }
+
     public void setTransactionListener(TransactionListener transactionListener) {
         this.transactionListener = transactionListener;
     }
@@ -223,6 +229,33 @@ public class Puck1000Device implements IDevice {
      */
     public void beep(int frequencyHz, int durationMs, int repeatCount, int intervalMs) {
         Credit.beep(frequencyHz, durationMs, repeatCount, intervalMs);
+    }
+
+    /**
+     * Controls the beep the payment SDK plays by itself when a card is read.
+     *
+     * <p>This beep is produced on the host device's speaker rather than the terminal's. At present
+     * the SDK only raises it for contactless reads — a chip insert or swipe produces nothing — so a
+     * POS that also plays its own sound on {@code CARD_READ} would give the cardholder two beeps on
+     * a tap but only one on an insert.
+     *
+     * <p><strong>Defaults to {@code false}</strong>: the SDK stays silent and audible feedback is
+     * the integrator's responsibility. Enable it if you want the SDK to beep on your behalf.
+     *
+     * <p>The switch is not tied to a particular entry mode: it controls whatever card-read beep the
+     * SDK produces, so it keeps working if that behaviour is extended to other interfaces.
+     *
+     * @param enabled {@code true} to let the SDK play its own card-read beep
+     */
+    public void setDefaultBeepEnabled(boolean enabled) {
+        DefaultBeepPolicy.setDefaultBeepEnabled(enabled);
+    }
+
+    /**
+     * @return whether the SDK plays its own card-read beep. Defaults to {@code false}.
+     */
+    public boolean isDefaultBeepEnabled() {
+        return DefaultBeepPolicy.isDefaultBeepEnabled();
     }
 
     /**
@@ -258,7 +291,7 @@ public class Puck1000Device implements IDevice {
     public void initialize() {
         if(connectionConfig.getConnectionMode().equals(ConnectionMode.USB)) {
             if (applicationContext == null) {
-                Log.e("UsbComm", "applicationContext is null");
+                GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.DEVICE, TAG, "initialize()", "applicationContext is null");
                 return;
             }
             registerUsbReceiverIfNeeded();
@@ -271,7 +304,7 @@ public class Puck1000Device implements IDevice {
 
     private void registerUsbReceiverIfNeeded() {
         if (applicationContext == null) {
-            Log.e("UsbComm", "applicationContext is null");
+            GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.DEVICE, TAG, "registerUsbReceiverIfNeeded()", "applicationContext is null");
             return;
         }
         if (usbReceiverRegistered) {
@@ -300,18 +333,18 @@ public class Puck1000Device implements IDevice {
 
     private boolean requestUsbPermissionIfNeeded() {
         if (applicationContext == null) {
-            Log.e("UsbComm", "applicationContext is null");
+            GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.DEVICE, TAG, "requestUsbPermissionIfNeeded()", "applicationContext is null");
             return false;
         }
         UsbManager usbManager = (UsbManager) applicationContext.getSystemService(Context.USB_SERVICE);
         if (usbManager == null) {
-            Log.e("UsbComm", "UsbManager is null");
+            GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.DEVICE, TAG, "requestUsbPermissionIfNeeded()", "UsbManager is null");
             return false;
         }
 
         HashMap<String, UsbDevice> deviceList = usbManager.getDeviceList();
         if (deviceList.isEmpty()) {
-            Timber.d("No USB devices found");
+            GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.DEVICE, TAG, "requestUsbPermissionIfNeeded()", "No USB devices found");
             return false;
         }
 
@@ -323,7 +356,7 @@ public class Puck1000Device implements IDevice {
             }
             Intent intent = new Intent(UsbReceiver.ACTION_USB_PERMISSION);
             intent.setPackage(applicationContext.getPackageName());
-            Timber.d("Requesting USB permission for device: %s", device.getDeviceName());
+            GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.DEVICE, TAG, "requestUsbPermissionIfNeeded()", "Requesting USB permission for device: " + device.getDeviceName());
             int pendingIntentFlags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 pendingIntentFlags |= PendingIntent.FLAG_MUTABLE;
@@ -353,19 +386,19 @@ public class Puck1000Device implements IDevice {
                     databaseConfig
             );
         } catch (InitializationException ex) {
-            Timber.d(Arrays.toString(ex.getStackTrace()));
+            GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.TRANSACTION, TAG, "initializeTransactionManager()", "InitializationException occurred: " + Arrays.toString(ex.getStackTrace()));
         }
     }
 
     private void startConnect() {
-        Timber.d("startConnect() called.");
+        GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.DEVICE, TAG, "startConnect()", "startConnect() called.");
         if (isTransactionManagerConnected()) {
             return;
         }
 
         initializeTransactionManager();
         if (transactionManager.isInitialized()) {
-            Timber.d("TransactionManager isInitialized() called");
+            GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.DEVICE, TAG, "startConnect()", "TransactionManager isInitialized() called");
             transactionManager.connect(new ConnectionListenerImpl());
             transactionManager.updateTransactionListener(new TransactionListenerImpl());
         }
@@ -374,13 +407,14 @@ public class Puck1000Device implements IDevice {
     public void disconnect() {
         if(isTransactionManagerConnected()) {
             transactionManager.disconnect();
+            removeLogCallback();
             dispose();
         }
     }
 
     @Override
     public void doTransaction(TransactionRequest transactionRequest) {
-        Timber.tag(TAG).d("doTransaction() called");
+        GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.TRANSACTION, TAG, "doTransaction() called", null);
         if (!transactionManager().isInitialized()) {
             initializeTransactionManager();
         }
@@ -411,7 +445,7 @@ public class Puck1000Device implements IDevice {
 
     public void sendCardholderInteractionResult(com.globalpayments.library.terminals.entities.CardholderInteractionResult cardholderInteractionResult) {
         if (isTransactionManagerConnected()) {
-            Log.d(TAG, "sendCardholderInteractionResult: "+cardholderInteractionResult.getCardholderInteractionType());
+            GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.TRANSACTION, TAG, "sendCardholderInteractionResult()", "sendCardholderInteractionResult: " + cardholderInteractionResult.getCardholderInteractionType());
             transactionManager.sendCardholderInteractionResult(ConvertUtil.MapCardHolderInteractionResult(cardholderInteractionResult));
         }
     }
@@ -421,6 +455,7 @@ public class Puck1000Device implements IDevice {
             transactionManager.resumePuckPolling();
         }
     }
+
     public void continueAfterRemoveCardPrompt() {
         if (isTransactionManagerConnected()) {
             transactionManager.continueAfterRemoveCardPrompt();
@@ -436,8 +471,28 @@ public class Puck1000Device implements IDevice {
         connectionConfig.setEnvironment(isDebugMode ? Environment.TEST : Environment.PRODUCTION);
         LibraryConfigHelper.setDebugMode(isDebugMode);
     }
+
     public void setAvailableTerminalVersionsListener(AvailableTerminalVersionsListener availableTerminalVersionsListener) {
         this.availableTerminalVersionsListener = availableTerminalVersionsListener;
+    }
+
+    /**
+     * Sets the library log callback used by {@link GPLibraryLogManager}.
+     * This callback is global, not scoped to a single {@code MobyDevice} instance.
+     * Setting it here replaces any callback previously set by another device instance.
+     *
+     * @param logCallback the global library log callback
+     */
+    public void setLogCallback(GPLibraryLogger.GPLibraryLogCallback logCallback) {
+        GPLibraryLogManager.setLibraryLogger(logCallback);
+    }
+
+    /**
+     * Removes the library log callback from {@link GPLibraryLogManager}.
+     * This clears the global callback for all instances.
+     */
+    public void removeLogCallback() {
+        GPLibraryLogManager.clearLibraryLogger();
     }
 
     /** Implementations **/
@@ -449,10 +504,10 @@ public class Puck1000Device implements IDevice {
                 deviceListener.onConnected(ConvertUtil.MapTerminalInfo(terminalInfo));
                 if (gatewayConfig.getGatewayType() == GatewayType.PORTICO) {
                     Credit.setTxnHostCfg(Host.PORTICO, "0001");
-                    Timber.tag(TAG).d("Host - %s Key Index - %s", Host.PORTICO, "0001");
+                    GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.DEVICE, TAG, "onConnected()", "Host - " + Host.PORTICO + " Key Index - 0001");
                 } else if (gatewayConfig.getGatewayType() == GatewayType.TRANSIT) {
                     Credit.setTxnHostCfg(Host.TSYS_TRANSIT, "0007");
-                    Timber.tag(TAG).d("Host - %s Key Index - %s", Host.TSYS_TRANSIT, "0007");
+                    GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.DEVICE, TAG, "onConnected()", "Host - " + Host.TSYS_TRANSIT + " Key Index - 0007");
                 }
             }
         }
@@ -504,11 +559,11 @@ public class Puck1000Device implements IDevice {
     public void updateTerminal(@NonNull com.globalpayments.library.terminals.enums.TerminalUpdateType terminalUpdateType,
                                @Nullable String version) {
         if (!transactionManager.isInitialized()) {
-            Log.e(TAG, "TransactionManager not initialized, please connect to device first.");
+            GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.DEVICE, TAG, "updateTerminal()", "TransactionManager not initialized, please connect to device first.");
             return;
         }
         if (updateTerminalListener == null) {
-            Log.e(TAG, "UpdateTerminalListener is null, please set a valid listener.");
+            GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.DEVICE, TAG, "updateTerminal()", "UpdateTerminalListener is null, please set a valid listener.");
             return;
         }
         TerminalUpdateType updateType = null;
@@ -519,7 +574,7 @@ public class Puck1000Device implements IDevice {
         } else if (terminalUpdateType == com.globalpayments.library.terminals.enums.TerminalUpdateType.RKI) {
             updateType = com.tsys.payments.library.enums.TerminalUpdateType.RKI;
         } else {
-            Log.e(TAG, "Invalid terminal update type: " + terminalUpdateType);
+            GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.DEVICE, TAG, "updateTerminal()", "Invalid terminal update type: " + terminalUpdateType);
             return;
         }
         transactionManager.updateTerminal(updateType, null, version, new UpdateTerminalListenerImpl());
@@ -567,13 +622,13 @@ public class Puck1000Device implements IDevice {
 
         @Override
         public void onCardholderInteractionRequested(CardholderInteractionRequest request) {
-            Timber.tag(TAG).d("onCardholderInteractionRequested: request = %s", request.getCardholderInteractionType()!=null ? request.getCardholderInteractionType().name() : "null");
+            GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.TRANSACTION, TAG, "onCardholderInteractionRequested()", "onCardholderInteractionRequested: request = " + (request.getCardholderInteractionType()!=null ? request.getCardholderInteractionType().name() : "null"));
             if(Puck1000Device.this.transactionListener != null) {
 
                 boolean interactionHandled = transactionListener.onCardholderInteractionRequested(
                         ConvertUtil.MapCardHolderInteractionRequest(request)
                 );
-                Timber.tag(TAG).d("onCardholderInteractionRequested: interactionHandled = %s", interactionHandled);
+                GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.TRANSACTION, TAG, "onCardholderInteractionRequested()", "onCardholderInteractionRequested: interactionHandled = " + interactionHandled);
                  if (!interactionHandled) {
                      com.globalpayments.library.terminals.entities.CardholderInteractionResult result;
                     switch (request.getCardholderInteractionType()) {
@@ -581,7 +636,7 @@ public class Puck1000Device implements IDevice {
                             result = new com.globalpayments.library.terminals.entities.CardholderInteractionResult(
                                     CardholderInteractionType.EMV_APPLICATION_SELECTION
                             );
-                            Timber.e("EMV application selection was not handled by client application, cancelling transaction.");
+                            GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.TRANSACTION, TAG, "onCardholderInteractionRequested()", "EMV application selection was not handled by client application, cancelling transaction.");
                             result.setSelectedAidIndex(-1);
                             sendCardholderInteractionResult(result);
                             break;
@@ -591,7 +646,7 @@ public class Puck1000Device implements IDevice {
                             );
                             result.setFinalAmountConfirmed(false);
                             sendCardholderInteractionResult(result);
-                            Timber.e("Surcharge confirmation was not handled by client application, cancelling transaction. ");
+                            GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.TRANSACTION, TAG, "onCardholderInteractionRequested()", "Surcharge confirmation was not handled by client application, cancelling transaction.");
                             break;
                         case FINAL_AMOUNT_CONFIRMATION:
                             result = new com.globalpayments.library.terminals.entities.CardholderInteractionResult(
@@ -606,21 +661,21 @@ public class Puck1000Device implements IDevice {
                             );
                             result.setContinueHostProcessingConfirmed(false);
                             sendCardholderInteractionResult(result);
-                            Timber.e("CDCVM confirmation was not handled by client application, cancelling transaction.");
+                            GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.TRANSACTION, TAG, "onCardholderInteractionRequested()", "CDCVM confirmation was not handled by client application, cancelling transaction.");
                             break;
                         default:
                             break;
                     }
                 }else{
-                    Timber.d("Cardholder interaction handled by client application");
+                    GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.TRANSACTION, TAG, "onCardholderInteractionRequested()", "Cardholder interaction handled by client application");
                 }
             }
         }
 
         @Override
         public void onTransactionComplete(TransactionResponse response) {
-            Timber.d("onTransactionComplete - %s", response);
-            Timber.d("onTransactionComplete id: %s", response.getPosReferenceNumber());
+            GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.TRANSACTION, TAG, "onTransactionComplete()", "onTransactionComplete - " + response);
+            GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.TRANSACTION, TAG, "onTransactionComplete()", "onTransactionComplete id: " + response.getPosReferenceNumber());
             if (response.getTransactionResult() == TransactionResultType.SAF) {
                 Puck1000Device.this.safIDs.add(Long.valueOf(response.getPosReferenceNumber()));
             }
@@ -747,16 +802,17 @@ public class Puck1000Device implements IDevice {
         safListener = null;
         transactionListener = null;
     }
+
     public void getAvailableTerminalVersions(com.globalpayments.library.terminals.enums.TerminalUpdateType terminalUpdateType) {
         if (!transactionManager.isInitialized()) {
-            Log.e(TAG, "TransactionManager not initialized, please connect to device first.");
+            GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.DEVICE, TAG, "getAvailableTerminalVersions()", "TransactionManager not initialized, please connect to device first.");
             return;
         }
         if (availableTerminalVersionsListener == null) {
-            Log.e(TAG, "AvailableTerminalVersionsListener is null, please set a valid listener.");
+            GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.DEVICE, TAG, "getAvailableTerminalVersions()", "AvailableTerminalVersionsListener is null, please set a valid listener.");
             return;
         }
-        Timber.d("getAvailableTerminalVersions() called with terminalUpdateType=%s", terminalUpdateType);
+        GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.DEVICE, TAG, "getAvailableTerminalVersions()", "getAvailableTerminalVersions() called with terminalUpdateType=" + terminalUpdateType);
         TerminalUpdateType updateType;
         if (terminalUpdateType == com.globalpayments.library.terminals.enums.TerminalUpdateType.CONFIG) {
             updateType = com.tsys.payments.library.enums.TerminalUpdateType.KERNEL;
@@ -774,7 +830,7 @@ public class Puck1000Device implements IDevice {
         public void onAvailableTerminalVersionsReceived(com.tsys.payments.library.enums.TerminalUpdateType type,
                                                         List<String> versions) {
             if (availableTerminalVersionsListener != null) {
-                Timber.d("onAvailableTerminalVersionsReceived: type=%s, versions=%s", type, versions);
+                GPLibraryLogManager.emit(GPLibraryLogLevel.DEBUG, GPLibraryLogType.DEVICE, TAG, "onAvailableTerminalVersionsReceived()", "onAvailableTerminalVersionsReceived: type=" + type + ", versions=" + versions);
                 com.globalpayments.library.terminals.enums.TerminalUpdateType updateType = com.globalpayments.library.terminals.enums.TerminalUpdateType.FIRMWARE;
                 if (type == com.tsys.payments.library.enums.TerminalUpdateType.KERNEL) {
                     updateType = com.globalpayments.library.terminals.enums.TerminalUpdateType.CONFIG;
@@ -791,6 +847,4 @@ public class Puck1000Device implements IDevice {
             }
         }
     }
-
-
 }

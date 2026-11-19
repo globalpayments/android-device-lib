@@ -756,7 +756,8 @@ public class Puck1000Controller implements TerminalController {
             return;
         }
         try {
-            Pair<TerminalError, String> result = new FirmwareUpdateUtils().handleFirmwareUpdate(context);
+            Pair<TerminalError, String> result = new FirmwareUpdateUtils()
+                    .handleFirmwareUpdate(context, terminalInfo.getAppVersion());
             Timber.tag(TAG).e("prepareOTAFirmwareUpdate: error : %s, message: %s", result.first, result.second);
             if (result.first != null) {
                 mTerminalVersionUpdateListener.onTerminalUpdateError(result.first, result.second);
@@ -1398,6 +1399,15 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                     countRetry = MAX_RETRY;
                     technicalFallbackInitiated = true;
                     Puck1000Controller.this.callbackOnTerminalStatusUpdated(TerminalStatus.TECHNICAL_FALLBACK_INITIATED);
+                }
+                else if (baseEvent instanceof B0013_AudioIndication) {
+                    B0013_AudioIndication event = (B0013_AudioIndication) baseEvent;
+                    /* The SDK plays its own beep after this handler returns unless the event is
+                       claimed, so claim it unless the integrator has opted in. Deliberately not
+                       scoped to an entry mode: whatever the SDK beeps for, this switch covers. */
+                    event.isHandleByAP = !DefaultBeepPolicy.isDefaultBeepEnabled();
+                    Timber.tag(TAG).d("B0013_AudioIndication: entryMode=[%s], audioType=[%s], isHandleByAP=[%s]",
+                            event.entryMode, event.audioType, event.isHandleByAP);
                 }
                 else Timber.d("Event process not implemented: %s", baseEvent);
                 return baseEvent;

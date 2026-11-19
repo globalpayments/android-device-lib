@@ -670,7 +670,7 @@ public class SafTransManager {
             id = id.substring(1);
 
             //update the database
-            mDatabaseController.updateUniqueSafId(mCurrentSafTransaction, id);
+            mDatabaseController.updateSafTransaction(mCurrentSafTransaction, id, mGatewayResponse);
             return id;
         }
         return null;

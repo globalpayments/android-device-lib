@@ -15,8 +15,8 @@ android {
     defaultConfig {
         minSdkVersion 21
         targetSdkVersion 33
-        versionCode 43
-        versionName "2.2.1"
+        versionCode 44
+        versionName "2.2.2"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
@@ -89,14 +89,14 @@ dependencies {
     api project(path: ':vital-sdk:castles-remotekeyinjection')
     api project(path: ':vital-sdk:castles-scrp')*/
     api 'com.globalpayments:globalpayments-bbpos:1.0.10'
-    api 'com.globalpayments:globalpayments-core:1.1.0'
+    api 'com.globalpayments:globalpayments-core:1.1.1'
     implementation 'com.globalpayments:globalpayments-ingenico:1.1.2'
     api 'com.globalpayments:globalpayments-portico:1.1.0'
     api 'com.globalpayments:globalpayments-transit:1.0.2'
     api 'com.globalpayments:globalpayments-roamreader:2.6.5.7'
     api 'com.globalpayments:globalpayments-temlibrary:2.6.5.7'
-    api 'com.globalpayments:globalpayments-database-portico:1.0.6'
-    api 'com.globalpayments:globalpayments-transaction-manager:1.0.30'
+    api 'com.globalpayments:globalpayments-database-portico:1.0.7'
+    api 'com.globalpayments:globalpayments-transaction-manager:1.0.31'
     api 'com.globalpayments:globalpayments-gpone-cc:0.0.16'
     api 'com.globalpayments:globalpayments-gpone-cp:0.0.16'
     api 'com.globalpayments:globalpayments-gpone-cu:0.0.01'

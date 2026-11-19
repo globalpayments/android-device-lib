@@ -26,41 +26,70 @@ public class FirmwareUpdateUtils {
     private static final String TAG = FirmwareUpdateUtils.class.getSimpleName();
 
     // Regex to match exactly 8 digits at the start of the string
-    private final Pattern DATE_PATTERN = Pattern.compile("^\\d{8}");
+    private static final Pattern DATE_PATTERN = Pattern.compile("^\\d{8}");
 
     // Regex to match _V followed by X.X.X (numbers separated by dots)
-    private final Pattern VERSION_PATTERN = Pattern.compile("\\d+\\.\\d+\\.\\d+");
+    private static final Pattern VERSION_PATTERN = Pattern.compile("\\d+\\.\\d+\\.\\d+");
+    private static final Pattern DEVICE_VERSION_TYPE_PATTERN = Pattern.compile("(?:^|_)V0\\.(0|1)\\.\\d+$");
 
 
-    // Firmware assets bundled in the library module (library/src/main/assets/).
-    private final String FW_INFO_ASSET = "puck_firmware_meta.json";
-    private final String FW_ZIP_ASSET = "puck_firmware.zip";
+    private static final String FW_INFO_ASSET = "puck_firmware_meta.json";
+    private static final String FW_ZIP_ASSET = "puck_firmware.zip";
 
     public JSONObject isUpdateRequired(Context context, String terminalFirmwareVersion) throws Exception {
         JSONObject info = getFirmwareJson(context);
         String bundledFirmwareVersion = info.optString("version", "");
-        ExtractionResult bundledResult = extractDateAndVersion(bundledFirmwareVersion);
-        Timber.tag(TAG).d("isUpdateRequired: bundledResult :: " + bundledResult);
-        String bundledVersion = bundledResult != null ? bundledResult.version : bundledFirmwareVersion;
-        ExtractionResult deviceResult = extractDateAndVersion(terminalFirmwareVersion);
-        String deviceVersion = deviceResult != null ? deviceResult.version : null;
-        Timber.tag(TAG).d("isUpdateRequired: bundledVersion : %s, deviceVersion : %s", bundledVersion, deviceVersion);
-
-        if (isBundledVersionApplicable(bundledVersion, deviceVersion)) {
-            Timber.tag(TAG).d("Connected PUCK firmware (" + deviceVersion + ") is OLDER than the bundled firmware (" + bundledVersion + ").");
+        if (isFirmwareUpdateRequired(bundledFirmwareVersion, terminalFirmwareVersion)) {
+            Timber.tag(TAG).d("Firmware update is required for device version %s using bundled version %s.",
+                    terminalFirmwareVersion, bundledFirmwareVersion);
             return info;
         } else {
-            Timber.tag(TAG).d("Connected PUCK firmware (" + deviceVersion + ") is newer than the bundled firmware (" + bundledVersion + ").");
+            Timber.tag(TAG).d("No matching newer firmware is bundled for device version %s.", terminalFirmwareVersion);
             return null;
         }
     }
 
-    public Pair<TerminalError, String> handleFirmwareUpdate(Context context) throws Exception {
-        // 3) Bundled version is equal or greater: extract firmware.zip from the
-        //    library assets and resolve its on-disk path for the SDK.
-        File firmwareZip = copyAssetToFile(context, new File(context.getExternalFilesDir(null), FW_ZIP_ASSET), FW_ZIP_ASSET);
+    static boolean isFirmwareUpdateRequired(String bundledFirmwareVersion, String deviceFirmwareVersion) {
+        ExtractionResult bundledResult = extractDateAndVersion(bundledFirmwareVersion);
+        ExtractionResult deviceResult = extractDateAndVersion(deviceFirmwareVersion);
+        if (bundledResult == null || deviceResult == null) {
+            return false;
+        }
+        FirmwareType bundledType = getFirmwareType("V" + bundledResult.version);
+        FirmwareType deviceType = getFirmwareType("V" + deviceResult.version);
+        if (bundledType == null || bundledType != deviceType) {
+            return false;
+        }
+        return isBundledVersionApplicable(bundledResult.version, deviceResult.version);
+    }
 
+    public Pair<TerminalError, String> handleFirmwareUpdate(Context context, String terminalFirmwareVersion) throws Exception {
+        JSONObject info = getFirmwareJson(context);
+        String bundledFirmwareVersion = info.optString("version", "");
+        if (!isFirmwareUpdateRequired(bundledFirmwareVersion, terminalFirmwareVersion)) {
+            return new Pair<>(TerminalError.UPDATE_NOT_REQUIRED,
+                    "No matching newer firmware is bundled for device version: " + terminalFirmwareVersion);
+        }
+
+        File firmwareZip = copyAssetToFile(context,
+                new File(context.getExternalFilesDir(null), FW_ZIP_ASSET), FW_ZIP_ASSET);
         return new Pair<>(null, firmwareZip.getAbsolutePath());
+    }
+
+    private static FirmwareType getFirmwareType(String firmwareVersion) {
+        if (firmwareVersion == null) {
+            return null;
+        }
+        Matcher matcher = DEVICE_VERSION_TYPE_PATTERN.matcher(firmwareVersion);
+        if (!matcher.find()) {
+            return null;
+        }
+        return "1".equals(matcher.group(1)) ? FirmwareType.PVT : FirmwareType.DVT_EVT;
+    }
+
+    private enum FirmwareType {
+        PVT,
+        DVT_EVT
     }
 
     private File copyAssetToFile(Context context, File dest, String assetName) throws IOException {
@@ -85,7 +114,7 @@ public class FirmwareUpdateUtils {
      * @param input The input filename or string.
      * @return ExtractionResult object containing the found date and version, or null if formats don't match.
      */
-    private ExtractionResult extractDateAndVersion(String input) {
+    private static ExtractionResult extractDateAndVersion(String input) {
         if (input == null || input.isEmpty()) {
             return null;
         }
@@ -93,37 +122,32 @@ public class FirmwareUpdateUtils {
         String extractedDate = null;
         String extractedVersion = null;
 
-        // 1. Extract Date from the start
         Matcher dateMatcher = DATE_PATTERN.matcher(input);
         if (dateMatcher.find()) {
             extractedDate = dateMatcher.group();
         }
 
-        // 2. Extract Version from the end
         Matcher versionMatcher = VERSION_PATTERN.matcher(input);
         if (versionMatcher.find()) {
             extractedVersion = versionMatcher.group();
         }
 
-        // Return results if both components are successfully matched
         if (extractedDate != null && extractedVersion != null) {
             return new ExtractionResult(extractedDate, extractedVersion);
         }
-
         return null;
     }
 
     /**
-     * Returns {@code true} when the firmware bundled in the library assets is equal to or
-     * greater than the firmware currently running on the connected PUCK device.
+     * Returns {@code true} when the bundled firmware is newer than the device firmware.
      */
-    public boolean isBundledVersionApplicable(String bundledVersion, String deviceVersion) {
+    private static boolean isBundledVersionApplicable(String bundledVersion, String deviceVersion) {
         if (bundledVersion == null || bundledVersion.trim().isEmpty()) {
             return false;
         }
         if (deviceVersion == null || deviceVersion.trim().isEmpty()) {
-            // Device version unknown: allow the bundled firmware.
-            return true;
+            // Device version unknown: discard the bundled firmware.
+            return false;
         }
         return compareVersions(bundledVersion, deviceVersion) > 0;
     }
@@ -134,7 +158,6 @@ public class FirmwareUpdateUtils {
      * @return firmware json data
      */
     public JSONObject getFirmwareJson(Context context) throws Exception {
-        // 1) Read firmware metadata (firmware.json) bundled in the library assets.
         String firmwareJson;
         try (InputStream is = context.getAssets().open(FW_INFO_ASSET)) {
             firmwareJson = readStream(is);
