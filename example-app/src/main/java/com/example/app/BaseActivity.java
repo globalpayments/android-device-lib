@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import android.app.AlertDialog;
+import com.globalpayments.library.terminals.puck1000.Puck1000Device;
 import android.bluetooth.BluetoothDevice;
 import android.content.DialogInterface;
 import android.content.DialogInterface.OnClickListener;
@@ -595,7 +596,6 @@ public abstract class BaseActivity extends AppCompatActivity {
         @Override
         public void onDisconnected() {
             Log.d(TAG, "onDisconnected");
-            MainActivity.puck1000Device = null;
             MainActivity.clearPuckTerminalDetails();
             //update connection status
             runOnUiThread(new Runnable() {

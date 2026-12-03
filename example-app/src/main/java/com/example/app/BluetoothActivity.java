@@ -7,8 +7,10 @@ import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.Spinner;
+import com.globalpayments.library.terminals.ApigeeConfig;
+import com.globalpayments.library.terminals.ConnectionConfig;
 import com.globalpayments.library.terminals.enums.ConnectionMode;
-import com.globalpayments.library.terminals.puck1000.mutualauth.MutualAuthEnvironment;
+
 import timber.log.Timber;
 import static com.example.app.Dialogs.showProgress;
 
@@ -151,54 +153,39 @@ public class BluetoothActivity extends BaseActivity implements View.OnClickListe
     }
 
     private void handlePuckConnection() {
-        if (isPuck1000) {
-            if (MainActivity.puck1000LastConnectionConfig == null) {
-                // PUCK1000: ask whether to enable Mutual Authentication before connecting.
-                showMutualAuthPrompt();
-            } else {
-                deviceTypeSpinner.setSelection(MutualAuthEnvironment.PVT.getUrl().equals(
-                        MainActivity.puck1000LastConnectionConfig.getPuckMutualAuthCertUrl()) ? 1 : 0);
-                connectPuckUsb(MainActivity.puck1000LastConnectionConfig.isPuckMutualAuthEnabled());
-            }
-        }
-    }
-
-    /**
-     * Prompts the user to enable or disable PUCK1000 Mutual Authentication, then connects over USB
-     * using the chosen setting.
-     */
-    private void showMutualAuthPrompt() {
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
-        builder.setTitle(R.string.mutual_auth_title);
-        builder.setMessage(R.string.mutual_auth_message);
-        builder.setCancelable(true);
-        builder.setPositiveButton(R.string.enable, (dialog, which) -> {
-            dialog.dismiss();
-            connectPuckUsb(true);
-        });
-        builder.setNegativeButton(R.string.disable, (dialog, which) -> {
-            dialog.dismiss();
-            connectPuckUsb(false);
-        });
-        builder.show();
-    }
-
-    private void connectPuckUsb(boolean mutualAuthEnabled) {
-        if (MainActivity.puck1000Device == null) {
+        if (!isPuck1000 || MainActivity.puck1000Device == null) {
             return;
         }
-        MainActivity.puck1000Device.setMutualAuthEnabled(mutualAuthEnabled);
-        if (mutualAuthEnabled) {
-            // PVT is index 1; everything else (DVT/EVT) uses the default environment. The actual
-            // URLs live in the SDK (MutualAuthEnvironment); the app only selects the environment.
-            MutualAuthEnvironment environment = deviceTypeSpinner.getSelectedItemPosition() == 1
-                    ? MutualAuthEnvironment.PVT
-                    : MutualAuthEnvironment.DVT_EVT;
-            MainActivity.puck1000Device.setMutualAuthEnvironment(environment);
-            Timber.tag(TAG).d("Mutual Auth environment: %s", environment);
+        if (MainActivity.puck1000LastConnectionConfig != null) {
+            // Reconnecting (e.g. after disconnect or firmware update): keep the previously used device type.
+            ApigeeConfig lastApigeeConfig = MainActivity.puck1000LastConnectionConfig.getApigeeConfig();
+            boolean wasDevService = lastApigeeConfig != null
+                    && ApigeeConfig.CERT_SERVICE_CASTLES_DEV.equals(lastApigeeConfig.getCertService());
+            deviceTypeSpinner.setSelection(wasDevService ? 0 : 1);
         }
+        applySelectedCertService();
         updateConnectionStatus("Connecting USB", false);
         showProgress(this, "Connecting", "Connecting to device using USB", null);
         MainActivity.puck1000Device.initialize();
     }
+
+    // DVT/EVT (index 0) uses castles-dev; for PVT (index 1) certService is not set so the SDK defaults to castles.
+    private void applySelectedCertService() {
+        ConnectionConfig connectionConfig = MainActivity.puck1000Device.getConnectionConfig();
+        ApigeeConfig current = connectionConfig.getApigeeConfig();
+        if (current == null) {
+            return;
+        }
+        ApigeeConfig updated = new ApigeeConfig()
+                .appId(current.getAppId())
+                .appKey(current.getAppKey())
+                .environment(current.getEnvironment())
+                .renewalThresholdDays(current.getRenewalThresholdDays());
+        if (deviceTypeSpinner.getSelectedItemPosition() != 1) {
+            updated.certService(ApigeeConfig.CERT_SERVICE_CASTLES_DEV);
+        }
+        connectionConfig.setApigeeConfig(updated);
+        Timber.tag(TAG).d("Cert service: %s", updated.getCertService());
+    }
+    
 }

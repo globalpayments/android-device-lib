@@ -388,7 +388,7 @@ public class OTAUpdateActivity extends BaseActivity implements View.OnClickListe
             String msg = "";
             hideProgress();
             if (terminalUpdateType == TerminalUpdateType.FIRMWARE && isPuckFirmwareUpdateInProgress) {
-                reconnectPuckAfterFirmwareUpdate();
+                showProgress(this, "Update Success", "Reconnecting, please wait...", null);
                 isPuckFirmwareUpdateInProgress = false;
                 return;
             } else if(terminalUpdateType != TerminalUpdateType.RKI &&

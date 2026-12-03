@@ -2,6 +2,18 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [2.2.3] - 2026-12-03
+ 
+### Added
+- Apigee-based mutual authentication for Puck 1000: Apigee OAuth/certificate services, certificate lifecycle management, bundle validation and Android certificate store.
+
+### Changed
+- Updated the Ingenico roamreader SDK to version 2.6.6.1 (previously used 2.6.5.7).
+
+### Fixed
+- Fixed issue with SAF follow-up transactions being marked as cancelled instead of declined when initial transaction was declined (AH-3470).
+
+
 ## [2.2.2] - 2026-11-19
  
 ### Added

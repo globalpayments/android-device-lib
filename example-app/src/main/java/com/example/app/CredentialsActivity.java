@@ -9,6 +9,10 @@ import android.widget.EditText;
 
 public class CredentialsActivity extends BaseActivity {
 
+    private static boolean isNotEmpty(String value) {
+        return value != null && !value.isEmpty();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -16,42 +20,83 @@ public class CredentialsActivity extends BaseActivity {
         //load saved credentials, if they exist
         SharedPreferences sharedPreferences = getSharedPreferences(MainActivity.SAVED_PREFS, MODE_PRIVATE);
         String savedPublicKey = sharedPreferences.getString(MainActivity.SAVED_PUBLIC_KEY, null);
+        if (!isNotEmpty(savedPublicKey)) {
+            savedPublicKey = MainActivity.PUBLIC_KEY;
+        }
         String savedUsername = sharedPreferences.getString(MainActivity.SAVED_USERNAME, null);
+        if (!isNotEmpty(savedUsername)) {
+            savedUsername = MainActivity.USERNAME;
+        }
         String savedPassword = sharedPreferences.getString(MainActivity.SAVED_PASSWORD, null);
+        if (!isNotEmpty(savedPassword)) {
+            savedPassword = MainActivity.PASSWORD;
+        }
         String savedSiteId = sharedPreferences.getString(MainActivity.SAVED_SITE_ID, null);
+        if (!isNotEmpty(savedSiteId)) {
+            savedSiteId = MainActivity.SITE_ID;
+        }
         String savedDeviceId = sharedPreferences.getString(MainActivity.SAVED_DEVICE_ID, null);
+        if (!isNotEmpty(savedDeviceId)) {
+            savedDeviceId = MainActivity.DEVICE_ID;
+        }
         String savedLicenseId = sharedPreferences.getString(MainActivity.SAVED_LICENSE_ID, null);
+        if (!isNotEmpty(savedLicenseId)) {
+            savedLicenseId = MainActivity.LICENSE_ID;
+        }
         String savedMerchantId = sharedPreferences.getString(MainActivity.SAVED_MERCHANT_ID, null);
+        if (!isNotEmpty(savedMerchantId)) {
+            savedMerchantId = MainActivity.MERCHANT_ID;
+        }
         String savedDeveloperId = sharedPreferences.getString(MainActivity.SAVED_DEVELOPER_ID, null);
+        if (!isNotEmpty(savedDeveloperId)) {
+            savedDeveloperId = MainActivity.DEVELOPER_ID;
+        }
         String savedTransactionKey = sharedPreferences.getString(MainActivity.SAVED_TRANSACTION_KEY, null);
+        if (!isNotEmpty(savedTransactionKey)) {
+            savedTransactionKey = MainActivity.TRANSACTION_KEY;
+        }
+        String saveApigeeAppId = sharedPreferences.getString(MainActivity.SAVED_APIGEE_APP_ID, null);
+        if (!isNotEmpty(saveApigeeAppId)) {
+            saveApigeeAppId = MainActivity.APIGEE_APP_ID;
+        }
+        String saveApigeeAppKey = sharedPreferences.getString(MainActivity.SAVED_APIGEE_APP_KEY, null);
+        if (!isNotEmpty(saveApigeeAppKey)) {
+            saveApigeeAppKey = MainActivity.APIGEE_APP_KEY;
+        }
 
         //set the saved values to the fields
-        if (savedPublicKey != null) {
+        if (isNotEmpty(savedPublicKey)) {
             ((EditText) findViewById(R.id.public_key)).setText(savedPublicKey);
         }
-        if (savedUsername != null) {
+        if (isNotEmpty(savedUsername)) {
             ((EditText) findViewById(R.id.username)).setText(savedUsername);
         }
-        if (savedPassword != null) {
+        if (isNotEmpty(savedPassword)) {
             ((EditText) findViewById(R.id.password)).setText(savedPassword);
         }
-        if (savedSiteId != null) {
+        if (isNotEmpty(savedSiteId)) {
             ((EditText) findViewById(R.id.site_id)).setText(savedSiteId);
         }
-        if (savedDeviceId != null) {
+        if (isNotEmpty(savedDeviceId)) {
             ((EditText) findViewById(R.id.device_id)).setText(savedDeviceId);
         }
-        if (savedLicenseId != null) {
+        if (isNotEmpty(savedLicenseId)) {
             ((EditText) findViewById(R.id.license_id)).setText(savedLicenseId);
         }
-        if (savedMerchantId != null) {
+        if (isNotEmpty(savedMerchantId)) {
             ((EditText) findViewById(R.id.merchant_id)).setText(savedMerchantId);
         }
-        if (savedDeveloperId != null) {
+        if (isNotEmpty(savedDeveloperId)) {
             ((EditText) findViewById(R.id.developer_id)).setText(savedDeveloperId);
         }
-        if (savedTransactionKey != null) {
+        if (isNotEmpty(savedTransactionKey)) {
             ((EditText) findViewById(R.id.transaction_key)).setText(savedTransactionKey);
+        }
+        if (isNotEmpty(saveApigeeAppId)) {
+            ((EditText) findViewById(R.id.apigee_app_id)).setText(saveApigeeAppId);
+        }
+        if (isNotEmpty(saveApigeeAppKey)) {
+            ((EditText) findViewById(R.id.apigee_app_key)).setText(saveApigeeAppKey);
         }
 
         findViewById(R.id.save_button).setOnClickListener(new OnClickListener() {
@@ -67,6 +112,8 @@ public class CredentialsActivity extends BaseActivity {
                 String merchantId = ((EditText) findViewById(R.id.merchant_id)).getText().toString();
                 String developerId = ((EditText) findViewById(R.id.developer_id)).getText().toString();
                 String transactionKey = ((EditText) findViewById(R.id.transaction_key)).getText().toString();
+                String apigeeAppId = ((EditText) findViewById(R.id.apigee_app_id)).getText().toString().trim();
+                String apigeeAppKey = ((EditText) findViewById(R.id.apigee_app_key)).getText().toString().trim();
 
                 //set the new values
                 MainActivity.PUBLIC_KEY = publicKey;
@@ -78,6 +125,8 @@ public class CredentialsActivity extends BaseActivity {
                 MainActivity.MERCHANT_ID = merchantId;
                 MainActivity.DEVELOPER_ID = developerId;
                 MainActivity.TRANSACTION_KEY = transactionKey;
+                MainActivity.APIGEE_APP_ID = apigeeAppId;
+                MainActivity.APIGEE_APP_KEY = apigeeAppKey;
 
                 //save the new values
                 SharedPreferences.Editor editor =
@@ -91,6 +140,8 @@ public class CredentialsActivity extends BaseActivity {
                 editor.putString(MainActivity.SAVED_MERCHANT_ID, merchantId);
                 editor.putString(MainActivity.SAVED_DEVELOPER_ID, developerId);
                 editor.putString(MainActivity.SAVED_TRANSACTION_KEY, transactionKey);
+                editor.putString(MainActivity.SAVED_APIGEE_APP_ID, apigeeAppId);
+                editor.putString(MainActivity.SAVED_APIGEE_APP_KEY, apigeeAppKey);
                 editor.commit();
 
                 finish();

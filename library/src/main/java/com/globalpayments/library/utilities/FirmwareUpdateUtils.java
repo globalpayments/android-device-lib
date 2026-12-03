@@ -32,12 +32,15 @@ public class FirmwareUpdateUtils {
     private static final Pattern VERSION_PATTERN = Pattern.compile("\\d+\\.\\d+\\.\\d+");
     private static final Pattern DEVICE_VERSION_TYPE_PATTERN = Pattern.compile("(?:^|_)V0\\.(0|1)\\.\\d+$");
 
-
     private static final String FW_INFO_ASSET = "puck_firmware_meta.json";
-    private static final String FW_ZIP_ASSET = "puck_firmware.zip";
+    private static final String PVT_FIRMWARE_KEY = "PVT";
+    private static final String DVT_EVT_FIRMWARE_KEY = "DVT/EVT";
 
     public JSONObject isUpdateRequired(Context context, String terminalFirmwareVersion) throws Exception {
-        JSONObject info = getFirmwareJson(context);
+        JSONObject info = getFirmwareInfoForDevice(getFirmwareJson(context), terminalFirmwareVersion);
+        if (info == null) {
+            return null;
+        }
         String bundledFirmwareVersion = info.optString("version", "");
         if (isFirmwareUpdateRequired(bundledFirmwareVersion, terminalFirmwareVersion)) {
             Timber.tag(TAG).d("Firmware update is required for device version %s using bundled version %s.",
@@ -64,16 +67,37 @@ public class FirmwareUpdateUtils {
     }
 
     public Pair<TerminalError, String> handleFirmwareUpdate(Context context, String terminalFirmwareVersion) throws Exception {
-        JSONObject info = getFirmwareJson(context);
+        JSONObject info = getFirmwareInfoForDevice(getFirmwareJson(context), terminalFirmwareVersion);
+        if (info == null) {
+            return new Pair<>(TerminalError.UPDATE_NOT_REQUIRED,
+                    "No matching newer firmware is bundled for device version: " + terminalFirmwareVersion);
+        }
         String bundledFirmwareVersion = info.optString("version", "");
         if (!isFirmwareUpdateRequired(bundledFirmwareVersion, terminalFirmwareVersion)) {
             return new Pair<>(TerminalError.UPDATE_NOT_REQUIRED,
                     "No matching newer firmware is bundled for device version: " + terminalFirmwareVersion);
         }
 
+        String fileNameWithExtension = bundledFirmwareVersion + ".zip";
         File firmwareZip = copyAssetToFile(context,
-                new File(context.getExternalFilesDir(null), FW_ZIP_ASSET), FW_ZIP_ASSET);
+                new File(context.getExternalFilesDir(null), fileNameWithExtension), fileNameWithExtension);
         return new Pair<>(null, firmwareZip.getAbsolutePath());
+    }
+
+    private static JSONObject getFirmwareInfoForDevice(JSONObject firmwareMetadata, String deviceFirmwareVersion) {
+        ExtractionResult deviceResult = extractDateAndVersion(deviceFirmwareVersion);
+        if (deviceResult == null) {
+            return null;
+        }
+
+        FirmwareType deviceType = getFirmwareType("V" + deviceResult.version);
+        if (deviceType == FirmwareType.PVT) {
+            return firmwareMetadata.optJSONObject(PVT_FIRMWARE_KEY);
+        }
+        if (deviceType == FirmwareType.DVT_EVT) {
+            return firmwareMetadata.optJSONObject(DVT_EVT_FIRMWARE_KEY);
+        }
+        return null;
     }
 
     private static FirmwareType getFirmwareType(String firmwareVersion) {
@@ -162,7 +186,7 @@ public class FirmwareUpdateUtils {
         try (InputStream is = context.getAssets().open(FW_INFO_ASSET)) {
             firmwareJson = readStream(is);
         } catch (Exception e) {
-            e.printStackTrace();
+            Timber.tag(TAG).e(e, "getFirmwareJson: Error reading firmware JSON: %s", e.getMessage());
             return new JSONObject();
         }
         return new JSONObject(firmwareJson);

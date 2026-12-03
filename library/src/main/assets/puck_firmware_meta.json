@@ -1,4 +1,10 @@
 {
-  "version": "20261113_GP_CTPAY.AP_M1R_V0.0.29",
-  "date": "2026-11-13"
+  "PVT": {
+    "version": "20261120_GP_CTPAY.AP_M1R_V0.1.30",
+    "date": "2026-11-20"
+  },
+  "DVT/EVT": {
+    "version": "20261120_GP_CTPAY.AP_M1R_V0.0.30",
+    "date": "2026-11-20"
+  }
 }

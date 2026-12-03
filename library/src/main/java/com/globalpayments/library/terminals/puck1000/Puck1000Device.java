@@ -26,7 +26,6 @@ import com.globalpayments.library.terminals.entities.TerminalResponse;
 import com.globalpayments.library.terminals.entities.TransManager;
 import com.globalpayments.library.terminals.enums.ConnectionMode;
 import com.globalpayments.library.terminals.enums.Environment;
-import com.globalpayments.library.terminals.puck1000.mutualauth.MutualAuthEnvironment;
 import com.globalpayments.library.terminals.receivers.UsbReceiver;
 import com.globalpayments.library.utilities.ConvertUtil;
 import com.tsys.payments.library.connection.ConnectionListener;
@@ -70,8 +69,6 @@ public class Puck1000Device implements IDevice {
     private boolean usbReceiverRegistered = false;
     private Boolean isSignatureRequired = null;
     private boolean provisionalTransactionEnabled;
-    private boolean mutualAuthEnabled;
-    private String mutualAuthCertUrl;
 
     private AvailableTerminalVersionsListener availableTerminalVersionsListener;
 
@@ -86,56 +83,10 @@ public class Puck1000Device implements IDevice {
         return connectionConfig;
     }
 
-    /**
-     * Enables or disables PUCK1000 Mutual Authentication for the next connection. This may be
-     * called after {@link #setConnectionConfig(ConnectionConfig)} but before {@link #initialize()}
-     * (for example, in response to a user prompt on the connect screen).
-     *
-     * @param enabled whether Mutual Authentication should be performed during connection
-     */
-    public void setMutualAuthEnabled(boolean enabled) {
-        this.mutualAuthEnabled = enabled;
-        if (connectionConfig != null) {
-            connectionConfig.setPuckMutualAuthEnabled(enabled);
-        }
-    }
-
-    /**
-     * Overrides the Mutual Authentication certificate server host for the next connection. This may
-     * be called after {@link #setConnectionConfig(ConnectionConfig)} but before {@link #initialize()}
-     * (for example, to switch between DVT/EVT and PVT environments from the connect screen). Passing
-     * {@code null} or an empty value falls back to the SDK default host.
-     *
-     * @param certUrl the certificate server base URL to use for Mutual Authentication
-     */
-    public void setMutualAuthCertUrl(String certUrl) {
-        this.mutualAuthCertUrl = certUrl;
-        if (connectionConfig != null) {
-            connectionConfig.setPuckMutualAuthCertUrl(certUrl);
-        }
-    }
-
-    /**
-     * Selects the Mutual Authentication certificate-server environment (DVT/EVT or PVT) for the next
-     * connection. The URLs are owned by the SDK; the integrator only chooses the environment. When
-     * this is never set, the SDK defaults to {@link MutualAuthEnvironment#DEFAULT} (DVT/EVT).
-     *
-     * @param environment the Mutual Authentication environment to use
-     */
-    public void setMutualAuthEnvironment(com.globalpayments.library.terminals.puck1000.mutualauth.MutualAuthEnvironment environment) {
-        com.globalpayments.library.terminals.puck1000.mutualauth.MutualAuthEnvironment resolved =
-                environment == null
-                        ? com.globalpayments.library.terminals.puck1000.mutualauth.MutualAuthEnvironment.DEFAULT
-                        : environment;
-        setMutualAuthCertUrl(resolved.getUrl());
-    }
-
     /** PROPERTIES **/
     public void setConnectionConfig(ConnectionConfig connectionConfig) throws Exception {
         this.connectionConfig = connectionConfig;
         provisionalTransactionEnabled = connectionConfig.isProvisionalTransactionEnabled();
-        mutualAuthEnabled = connectionConfig.isPuckMutualAuthEnabled();
-        mutualAuthCertUrl = connectionConfig.getPuckMutualAuthCertUrl();
 
         // Library Config Helper
         LibraryConfigHelper.setDebugMode(connectionConfig.getEnvironment().equals(Environment.TEST));
@@ -377,13 +328,13 @@ public class Puck1000Device implements IDevice {
     protected void initializeTransactionManager() {
         try {
             transactionManager.setProvisionalTransactionEnabled(provisionalTransactionEnabled);
-            transactionManager.setPuckMutualAuthConfig(mutualAuthEnabled, mutualAuthCertUrl);
             transactionManager.initialize(
                     applicationContext,
                     terminalConfig,
                     transactionConfig,
                     gatewayConfig,
-                    databaseConfig
+                    databaseConfig,
+                    connectionConfig.getApigeeConfig()
             );
         } catch (InitializationException ex) {
             GPLibraryLogManager.emit(GPLibraryLogLevel.ERROR, GPLibraryLogType.TRANSACTION, TAG, "initializeTransactionManager()", "InitializationException occurred: " + Arrays.toString(ex.getStackTrace()));

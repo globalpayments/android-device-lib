@@ -8,6 +8,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.global.api.terminals.abstractions.IDisposable;
+import com.globalpayments.library.terminals.ApigeeConfig;
 import com.globalpayments.library.terminals.puck1000.Puck1000Controller;
 import com.tsys.payments.host.portico.PorticoGatewayControllerFactory;
 import com.tsys.payments.host.transit.TransitGatewayControllerFactory;
@@ -100,9 +101,8 @@ public class TransManager implements ITransactionManager, IDisposable {
     private volatile TransactionRequest transactionRequest;
     // Use this only for Puck1000 Device
     private boolean provisionalTransactionEnabled;
-    // Mutual Authentication (Puck1000 only)
-    private boolean puckMutualAuthEnabled;
-    private String puckMutualAuthCertUrl;
+    private ApigeeConfig apigeeConfig;
+
     private SafTransManager safTransactionManager;
     private SurchargeCalculation surchargeCalculation;
 
@@ -476,7 +476,7 @@ public class TransManager implements ITransactionManager, IDisposable {
         Timber.d("initTerminalController()");
         try {
             if (terminalConfiguration.getTerminalType() == TerminalType.CASTLES_PUCK_1000) {
-                terminalController = new Puck1000Controller(context, terminalConfiguration, transactionConfig, provisionalTransactionEnabled, puckMutualAuthEnabled, puckMutualAuthCertUrl, new TerminalListenerImpl());
+                terminalController = new Puck1000Controller(context, terminalConfiguration, transactionConfig, provisionalTransactionEnabled, apigeeConfig, new TerminalListenerImpl());
             } else {
                 throw new InitializationException("Unsupported terminal type: " + terminalConfiguration.getTerminalType());
             }
@@ -484,19 +484,34 @@ public class TransManager implements ITransactionManager, IDisposable {
             throw new InitializationException(e, "Error while initializing Terminal Controller.");
         }
     }
-
     public void initialize(@NonNull Context context, @Nullable TerminalConfiguration terminalConfig, @NonNull TransactionConfiguration transactionConfig, @NonNull GatewayConfiguration gatewayConfig, @NonNull DatabaseConfig databaseConfig) throws InitializationException {
-        this.initDatabaseController(databaseConfig);
-        this.initialize(context, terminalConfig, transactionConfig, gatewayConfig);
+        initialize(context, terminalConfig, transactionConfig, gatewayConfig, databaseConfig, null);
+    }
+
+    public void initialize(@NonNull Context context, @Nullable TerminalConfiguration terminalConfig, @NonNull TransactionConfiguration transactionConfig, @NonNull GatewayConfiguration gatewayConfig, @NonNull DatabaseConfig databaseConfig, @Nullable ApigeeConfig apigeeConfig) throws InitializationException {
+        if (databaseConfig == null) {
+            throw new InitializationException("Database configuration is required.");
+        }
+        validateApigeeConfig(apigeeConfig);
+        verifyAuthenticationModeNotChangedWhileConnected(apigeeConfig);
+        initDatabaseController(databaseConfig);
+        initialize(context, terminalConfig, transactionConfig, gatewayConfig, apigeeConfig);
     }
 
     @Override
     public void initialize(@NonNull Context context, @Nullable TerminalConfiguration terminalConfig, @NonNull TransactionConfiguration transactionConfig, @NonNull GatewayConfiguration hostConfig) throws InitializationException {
+        initialize(context, terminalConfig, transactionConfig, hostConfig, (ApigeeConfig) null);
+    }
+
+    public void initialize(@NonNull Context context, @Nullable TerminalConfiguration terminalConfig, @NonNull TransactionConfiguration transactionConfig, @NonNull GatewayConfiguration hostConfig, ApigeeConfig apigeeConfig) throws InitializationException {
+        validateApigeeConfig(apigeeConfig);
+        verifyAuthenticationModeNotChangedWhileConnected(apigeeConfig);
+
         this.context = context;
         this.transactionConfig = transactionConfig;
         this.gatewayConfig = hostConfig;
         this.terminalConfig = terminalConfig;
-
+        this.apigeeConfig = apigeeConfig;
         // Init the gateway controller
         initGatewayController(gatewayConfig, terminalConfig);
 
@@ -513,6 +528,27 @@ public class TransManager implements ITransactionManager, IDisposable {
         initialized = true;
     }
 
+    private static void validateApigeeConfig(@Nullable ApigeeConfig config) throws InitializationException {
+        if (config == null) {
+            return;
+        }
+        try {
+            config.validate();
+        } catch (IllegalArgumentException e) {
+            throw new InitializationException(e, "Invalid Apigee configuration.");
+        }
+    }
+
+    /** Never allow an already-connected controller to silently change authentication mode. */
+    private void verifyAuthenticationModeNotChangedWhileConnected(@Nullable ApigeeConfig requested) throws InitializationException {
+        if (!isConnected()) {
+            return;
+        }
+
+        if (this.apigeeConfig != requested) {
+            throw new InitializationException("Disconnect the terminal before changing Apigee authentication configuration.");
+        }
+    }
 
     /**
      * Core Functions
@@ -696,14 +732,11 @@ public class TransManager implements ITransactionManager, IDisposable {
     @Override
     public void disconnect() {
         Timber.d("disconnect()");
-        if (terminalController != null && connected) {
-            runOnWorkerThread(new Runnable() {
-                @Override
-                public void run() {
+            runOnWorkerThread(() -> {
+                if (terminalController != null && connected) {
                     TransManager.this.terminalController.disconnect();
                 }
             });
-        }
     }
 
     @Override
@@ -1697,18 +1730,6 @@ public class TransManager implements ITransactionManager, IDisposable {
 
     public void setProvisionalTransactionEnabled(boolean provisionalTransactionEnabled) {
         this.provisionalTransactionEnabled = provisionalTransactionEnabled;
-    }
-
-    /**
-     * Supplies the PUCK1000 Mutual Authentication settings used when constructing the terminal
-     * controller. Only relevant for the PUCK1000 terminal type.
-     *
-     * @param enabled whether Mutual Authentication should be performed during connection
-     * @param certUrl optional override for the certificate server host ({@code null} for default)
-     */
-    public void setPuckMutualAuthConfig(boolean enabled, String certUrl) {
-        this.puckMutualAuthEnabled = enabled;
-        this.puckMutualAuthCertUrl = certUrl;
     }
 
     private void sendTerminalRequest(final TerminalRequest terminalRequest) {
@@ -3159,7 +3180,12 @@ public class TransManager implements ITransactionManager, IDisposable {
                         }
 
                         public String getMessage() {
-                            return "A connection could not be established with the terminal. Please try again.";
+                            String errorMsg = "A connection could not be established with the terminal " +
+                                    (TextUtils.isEmpty(message)
+                                            ? "Please try again"
+                                            : message + " Please try again");
+
+                            return errorMsg;
                         }
                     });
                 }

@@ -6,12 +6,12 @@ plugins {
 import com.vanniktech.maven.publish.SonatypeHost
 
 configurations.maybeCreate("default")
-def publishArtifact = artifacts.add("default", file('CTOS.CtPayment_V0.0.16.aar'))
+def publishArtifact = artifacts.add("default", file('CTOS.CtPayment_V0.0.21.aar'))
 
 // Artifact parameters
 def sdkGroupId = 'com.globalpayments'
 def sdkArtifactId = 'globalpayments-gpone-cp'
-def sdkVersion = '0.0.16'
+def sdkVersion = '0.0.21'
 
 afterEvaluate {
     publishing {

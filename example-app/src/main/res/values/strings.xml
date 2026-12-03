@@ -82,6 +82,10 @@
     <string name="merchant_id">Merchant ID:</string>
     <string name="developer_id">Developer ID:</string>
     <string name="transaction_key">Transaction Key:</string>
+    <string name="apigee_app_id">Apigee App ID:</string>
+    <string name="apigee_app_key">Apigee App Key:</string>
+    <string name="error_apigee_credentials_null">Enter the Apigee App ID and App Key in Credentials to connect with Mutual Authentication enabled.</string>
+    <string name="error_apigee_credentials_save">Unable to securely store the Apigee credentials.</string>
     <string name="save">Save</string>
 
     <string name="c2x_connection_label">Bluetooth Connection Status:</string>

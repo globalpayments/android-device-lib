@@ -14,6 +14,7 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 
+import com.globalpayments.library.terminals.ApigeeConfig;
 import com.globalpayments.library.terminals.ConnectionConfig;
 import com.globalpayments.library.terminals.Credentials;
 import com.globalpayments.library.terminals.c2x.C2XDevice;
@@ -43,6 +44,9 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
     public static final String SAVED_MERCHANT_ID = "SAVED_MERCHANT_ID";
     public static final String SAVED_DEVELOPER_ID = "SAVED_DEVELOPER_ID";
     public static final String SAVED_TRANSACTION_KEY = "SAVED_TRANSACTION_KEY";
+    public static final String SAVED_APIGEE_APP_ID = "SAVED_APIGEE_APP_ID";
+    public static final String SAVED_APIGEE_APP_KEY = "SAVED_APIGEE_APP_KEY";
+
     private static final String TAG = "MainActivity";
     private static final int PERMISSION_REQUEST_CODE = 1;
 
@@ -73,6 +77,8 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
     public static String SITE_ID;
     public static String DEVICE_ID;
     public static String LICENSE_ID;
+    public static String APIGEE_APP_ID ;
+    public static String APIGEE_APP_KEY ;
 
     private static boolean isAboutClick = false;
     private Switch environmentSwitch;
@@ -117,33 +123,44 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
         String savedMerchantId = sharedPreferences.getString(MainActivity.SAVED_MERCHANT_ID, null);
         String savedDeveloperId = sharedPreferences.getString(MainActivity.SAVED_DEVELOPER_ID, null);
         String savedTransactionKey = sharedPreferences.getString(MainActivity.SAVED_TRANSACTION_KEY, null);
-        if (savedPublicKey != null) {
+        String savedApigeeAppId =  sharedPreferences.getString(MainActivity.SAVED_APIGEE_APP_ID, null);
+        String savedApigeeAppKey =  sharedPreferences.getString(MainActivity.SAVED_APIGEE_APP_KEY, null);
+
+        if (isNotEmpty(savedPublicKey)) {
             PUBLIC_KEY = savedPublicKey;
         }
-        if (savedUsername != null) {
+        if (isNotEmpty(savedUsername)) {
             USERNAME = savedUsername;
         }
-        if (savedPassword != null) {
+        if (isNotEmpty(savedPassword)) {
             PASSWORD = savedPassword;
         }
-        if (savedSiteId != null) {
+        if (isNotEmpty(savedSiteId)) {
             SITE_ID = savedSiteId;
         }
-        if (savedDeviceId != null) {
+        if (isNotEmpty(savedDeviceId)) {
             DEVICE_ID = savedDeviceId;
         }
-        if (savedLicenseId != null) {
+        if (isNotEmpty(savedLicenseId)) {
             LICENSE_ID = savedLicenseId;
         }
-        if (savedMerchantId != null) {
+        if (isNotEmpty(savedMerchantId)) {
             MERCHANT_ID = savedMerchantId;
         }
-        if (savedDeveloperId != null) {
+        if (isNotEmpty(savedDeveloperId)) {
             DEVELOPER_ID = savedDeveloperId;
         }
-        if (savedTransactionKey != null) {
+        if (isNotEmpty(savedTransactionKey)) {
             TRANSACTION_KEY = savedTransactionKey;
         }
+
+          if (isNotEmpty(savedApigeeAppId)) {
+            APIGEE_APP_ID = savedApigeeAppId;
+        }
+        if (isNotEmpty(savedApigeeAppKey)) {
+            APIGEE_APP_KEY = savedApigeeAppKey;
+        }
+
 
         findViewById(R.id.credentials_button).setOnClickListener(this);
         findViewById(R.id.connect_to_device_button).setOnClickListener(this);
@@ -189,6 +206,10 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
                         getString(R.string.bluetooth_accuracy_message));
             }
         }
+    }
+
+    private static boolean isNotEmpty(String value) {
+        return value != null && !value.isEmpty();
     }
 
     private void showHideButtonDisplay(boolean isVisible) {
@@ -514,6 +535,15 @@ public class MainActivity extends BaseActivity implements View.OnClickListener, 
         }
         connectionConfig.setEnvironment(environmentSwitch.isChecked() ? Environment.PRODUCTION : Environment.TEST);
         connectionConfig.setGateway(gatewaySwitch.isChecked() ? GatewayType.TRANSIT : GatewayType.PORTICO);
+
+        ApigeeConfig apigeeConfig = new ApigeeConfig()
+                .appId(APIGEE_APP_ID)
+                .appKey(APIGEE_APP_KEY)
+                .certService(ApigeeConfig.CERT_SERVICE_CASTLES_DEV)
+                .environment(ApigeeConfig.Environment.TEST)
+                .renewalThresholdDays(366);
+
+        connectionConfig.setApigeeConfig(apigeeConfig);
         return connectionConfig;
     }
 

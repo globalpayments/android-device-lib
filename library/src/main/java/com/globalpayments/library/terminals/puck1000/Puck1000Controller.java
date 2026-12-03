@@ -32,9 +32,9 @@ import com.castles.credit.credit.constant.TxnResult;
 import com.castles.credit.credit.event.*;
 import com.castles.credit.util.ThreadPoolManager;
 import com.castles.payment.debug.DebugUtilEx;
-import com.globalpayments.library.terminals.puck1000.mutualauth.MutualAuthCertificate;
-import com.globalpayments.library.terminals.puck1000.mutualauth.MutualAuthException;
-import com.globalpayments.library.terminals.puck1000.mutualauth.MutualAuthService;
+import com.globalpayments.library.authentication.certificates.AndroidCertificateStore;
+import com.globalpayments.library.authentication.certificates.ApigeeCertificateLifecycle;
+import com.globalpayments.library.terminals.ApigeeConfig;
 import com.globalpayments.library.utilities.FirmwareUpdateUtils;
 import com.google.gson.Gson;
 import com.tsys.payments.library.domain.CardData;
@@ -69,11 +69,13 @@ import com.tsys.payments.library.tlv.Tag;
 import com.tsys.payments.library.tlv.TlvObject;
 import com.tsys.payments.library.tlv.TlvObjectBuilder;
 import com.tsys.payments.library.utils.ByteUtils;
+import com.tsys.payments.library.utils.LibraryConfigHelper;
 import org.apache.commons.codec.binary.Hex;
 import org.jetbrains.annotations.NotNull;
 import org.json.JSONObject;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -91,6 +93,7 @@ public class Puck1000Controller implements TerminalController {
     private TerminalAction terminalAction;
     private final TerminalConfiguration terminalConfiguration;
     private TerminalInfo terminalInfo;
+    private volatile VersionBean cachedVersionBean;
     private final TerminalListener terminalListener;
     private TerminalRequest terminalRequest;
     private final AtomicBoolean timeout = new AtomicBoolean(false);
@@ -116,8 +119,7 @@ public class Puck1000Controller implements TerminalController {
     private B0012_AppSelect pendingAppSelectEvent;
 
     private final boolean provisionalTransactionEnabled;
-    private final boolean mutualAuthEnabled;
-    private final MutualAuthService mutualAuthService;
+    private final ApigeeConfig apigeeConfig;
     private long finalTransactionAmount = 0L;
     private static final long PROVISIONAL_CONTACTLESS_POLLING_AMOUNT = 1L;
 
@@ -125,62 +127,67 @@ public class Puck1000Controller implements TerminalController {
     private int countRetry = 0;
 
     /**
-     * Set once a technical fallback has been initiated so the next tender transaction is started
-     * with the MSR interface only (contact and contactless must stay disabled for a fallback swipe).
+     * Set once a technical fallback has been initiated so the next tender transaction is started with the MSR interface
+     * only (contact and contactless must stay disabled for a fallback swipe).
      */
     private boolean technicalFallbackInitiated = false;
 
     /**
-     * Error code reported by the terminal when the chip (contact) interface itself fails.
-     * It is not exposed by {@link ErrorCode}, hence the local declaration.
+     * Error code reported by the terminal when the chip (contact) interface itself fails. It is not exposed by
+     * {@link ErrorCode}, hence the local declaration.
      */
     private static final String ERROR_CODE_CONTACT_INTERFACE_FAILURE = "00000009";
 
     /**
-     * The model name can be used to identify whether the PUCK Reader is a 2-in-1 or 3-in-1 model
-     * PUCK1000-D-OEM: 2-in-1 (Contact & Contactless)
-     * PUCK1000-A-OEM: 3-in-1 (MSR, Contact & Contactless)
+     * The model name can be used to identify whether the PUCK Reader is a 2-in-1 or 3-in-1 model PUCK1000-D-OEM: 2-in-1
+     * (Contact & Contactless) PUCK1000-A-OEM: 3-in-1 (MSR, Contact & Contactless)
      */
     private static final String PUCK1000_3_IN_1_MODEL_NAME = "PUCK1000-A-OEM";
 
-    public Puck1000Controller(Context context, TerminalConfiguration terminalConfiguration, TransactionConfiguration transactionConfiguration, boolean provisionalTransactionEnabled, boolean mutualAuthEnabled, String mutualAuthCertUrl, TerminalListener listener) {
+    public Puck1000Controller(Context context, TerminalConfiguration terminalConfiguration,
+            TransactionConfiguration transactionConfiguration, boolean provisionalTransactionEnabled,
+            ApigeeConfig apigeeConfig, TerminalListener listener) {
         this.context = context.getApplicationContext();
         this.terminalConfiguration = terminalConfiguration;
         this.transactionConfiguration = transactionConfiguration;
         this.provisionalTransactionEnabled = provisionalTransactionEnabled;
-        this.mutualAuthEnabled = mutualAuthEnabled;
-        this.mutualAuthService = mutualAuthEnabled ? new MutualAuthService(mutualAuthCertUrl) : null;
+        this.apigeeConfig = apigeeConfig;
         this.terminalListener = listener;
 
         Timber.d("Constructing new Puck1000Controller instance");
         //AppContext.context = this.context;
     }
 
-    /** Properties **/
+    /**
+     * Properties
+     **/
     @Override
     public void getAvailableTerminalVersions(@NonNull TerminalUpdateType terminalUpdateType,
-                                             @Nullable Map<String, String> credentials,
-                                             @NonNull AvailableVersionsListener availableVersionsListener) {
+            @Nullable Map<String, String> credentials,
+            @NonNull AvailableVersionsListener availableVersionsListener) {
         Timber.d("getAvailableTerminalVersions() called with terminalUpdateType=%s", terminalUpdateType);
         this.mAvailableVersionsListener = availableVersionsListener;
         this.mTerminalUpdateType = terminalUpdateType;
 
         if (terminalUpdateType == TerminalUpdateType.FIRMWARE) {
-            checkUpdateAvailability(terminalUpdateType,availableVersionsListener);
-        }else{
+            checkUpdateAvailability(terminalUpdateType, availableVersionsListener);
+        } else {
             Timber.w("getAvailableTerminalVersions: Unsupported terminal update type: %s", terminalUpdateType);
-            availableVersionsListener.onTerminalVersionInfoError(TerminalError.INVALID_REQUEST, "Unsupported terminal update type: " + terminalUpdateType);
+            availableVersionsListener.onTerminalVersionInfoError(TerminalError.INVALID_REQUEST,
+                    "Unsupported terminal update type: " + terminalUpdateType);
         }
     }
 
-    private void checkUpdateAvailability(TerminalUpdateType terminalUpdateType, @NonNull AvailableVersionsListener availableVersionsListener) {
+    private void checkUpdateAvailability(TerminalUpdateType terminalUpdateType,
+            @NonNull AvailableVersionsListener availableVersionsListener) {
         // (asset reads + zip extraction do file I/O), then start the update.
         new Thread(() -> {
             try {
                 FirmwareUpdateUtils firmwareUpdateUtils = new FirmwareUpdateUtils();
                 if (firmwareUpdateUtils.isTerminalVersionLessThan24(terminalInfo.getAppVersion())) {
                     Timber.tag(TAG).d("Unable to update the current device firmware version.");
-                    availableVersionsListener.onTerminalVersionInfoError(TerminalError.FIRMWARE_NOT_SUPPORTED, "Unable to update the current device firmware version: " + terminalInfo.getAppVersion());
+                    availableVersionsListener.onTerminalVersionInfoError(TerminalError.FIRMWARE_NOT_SUPPORTED,
+                            "Unable to update the current device firmware version: " + terminalInfo.getAppVersion());
                     return;
                 }
                 JSONObject info = firmwareUpdateUtils.isUpdateRequired(context, terminalInfo.getAppVersion());
@@ -189,14 +196,17 @@ public class Puck1000Controller implements TerminalController {
                     List<String> packagedVersionList = new ArrayList<>();
                     String bundledVersion = info.optString("version", "");
                     packagedVersionList.add(bundledVersion);
-                    availableVersionsListener.onAvailableTerminalVersionsReceived(terminalUpdateType, packagedVersionList);
+                    availableVersionsListener.onAvailableTerminalVersionsReceived(terminalUpdateType,
+                            packagedVersionList);
                 } else {
                     Timber.tag(TAG).d("No firmware update is required.");
-                    availableVersionsListener.onTerminalVersionInfoError(TerminalError.UPDATE_NOT_REQUIRED, "No update available. Current version: " + terminalInfo.getAppVersion());
+                    availableVersionsListener.onTerminalVersionInfoError(TerminalError.UPDATE_NOT_REQUIRED,
+                            "No update available. Current version: " + terminalInfo.getAppVersion());
                 }
             } catch (Exception e) {
                 Timber.tag(TAG).w("Failed to load bundled firmware: %s", e.getMessage());
-                availableVersionsListener.onTerminalVersionInfoError(TerminalError.CONFIGURATION_ERROR, "Failed to load bundled firmware: " + e.getMessage());
+                availableVersionsListener.onTerminalVersionInfoError(TerminalError.CONFIGURATION_ERROR,
+                        "Failed to load bundled firmware: " + e.getMessage());
             }
         }).start();
     }
@@ -207,7 +217,8 @@ public class Puck1000Controller implements TerminalController {
     }
 
     private boolean isDeviceEmvCapable() {
-        return terminalConfiguration != null && terminalConfiguration.getTerminalType() != null && terminalConfiguration.getTerminalType().emvCapable;
+        return terminalConfiguration != null && terminalConfiguration.getTerminalType() != null &&
+                terminalConfiguration.getTerminalType().emvCapable;
     }
 
     private void getTerminalInfo() {
@@ -236,12 +247,12 @@ public class Puck1000Controller implements TerminalController {
      * @return VersionBean containing the version information.
      */
     private VersionBean getVersionInfo() {
-        VersionBean versionInfo = CreditTxnData.getInstance().getVersion();
+        VersionBean versionInfo = cachedVersionBean;
         if (versionInfo == null || versionInfo.getSerialNumber() == null) {
             try {
                 new Credit().startTxn(createTxnRequestJson(TxnType.GET_VERSION, -1),
                         new PaymentsCallbackMarshaller());
-                versionInfo = CreditTxnData.getInstance().getVersion();
+                versionInfo = cachedVersionBean;
             } catch (Exception e) {
                 callbackOnTerminalInteractionError(TerminalError.TRANSACTION_ERROR, e.getMessage());
             }
@@ -262,7 +273,9 @@ public class Puck1000Controller implements TerminalController {
         return Hex.encodeHexString(serialNumber.getBytes(StandardCharsets.UTF_8));
     }
 
-    /** Core Functions **/
+    /**
+     * Core Functions
+     **/
     @Override
     public void cancel() {
         cancel.set(true);
@@ -298,14 +311,14 @@ public class Puck1000Controller implements TerminalController {
 
     @Override
     public void connect() {
-        if(connected) {
-            if(processing) {
+        if (connected) {
+            if (processing) {
                 Timber.d("Terminal is connected. Device is busy processing a command.");
+            } else {
+                callbackOnTerminalConnected();
             }
-            else callbackOnTerminalConnected();
-        }
-        else {
-            if(processing) {
+        } else {
+            if (processing) {
                 Timber.d("Terminal is currently processing another command and awaiting a response");
                 return;
             }
@@ -313,50 +326,31 @@ public class Puck1000Controller implements TerminalController {
             // Init the Credit Module
             Timber.d("Connection type is [%s]. Initializing module...", terminalConfiguration.getConnectionType());
             ThreadPoolManager.INSTANCE.getSingleExecutor().submit(() -> {
-                // Every connection attempt here starts from a disconnected state, so force a fresh
-                // Credit.init() with the currently selected Mutual Authentication mode. Without this,
-                // a still-set Credit.boInit flag from a previous session would make connect() skip
-                // initialization and report "connected" even when the new selection must be
-                // re-validated by the reader (for example, choosing Disable on a FW v24 reader that
-                // requires mutual auth must not silently reuse the previous MA session).
                 if (Credit.boInit.get()) {
-                    Timber.d("Clearing Credit init flag to re-initialize with the selected Mutual Auth mode.");
                     Credit.boInit.set(false);
                 }
-                if(!Credit.boInit.get()) {
+                if (!Credit.boInit.get()) {
                     ReturnCode initResponse;
-                    if (mutualAuthEnabled) {
-                        // Mutual Authentication: download the COTS/PUCK certificates and perform the
-                        // MA handshake during Credit.init(). If certificate retrieval fails the
-                        // reader cannot operate, so surface the error and abort the connection.
-                        Timber.d("Mutual Authentication enabled. Requesting certificates...");
-                        MutualAuthCertificate certificate;
-                        try {
-                            certificate = mutualAuthService.requestCertificate();
-                        } catch (MutualAuthException e) {
-                            Timber.e(e, "Mutual Authentication certificate request failed");
-                            Credit.boInit.set(false);
-                            callbackOnTerminalInteractionError(TerminalError.DEVICE_COMM_ERROR, "Mutual Auth failed: " + e.getMessage());
-                            return;
-                        }
-                        initResponse = Credit.init(
-                                Puck1000Controller.this.context,
-                                AppContext.KERNEL_DEBUG,
-                                certificate.getCotsCertificatePem(),
-                                certificate.getCotsPrivateKeyPem(),
-                                certificate.getCotsIntermediatePem(),
-                                certificate.getPuckFullChainPem());
-                    } else {
-                        initResponse = Credit.init(Puck1000Controller.this.context, AppContext.KERNEL_DEBUG);
+
+                    try {
+                        initResponse = initializeCreditForCurrentMode();
+                    } catch (Exception e) {
+                        Credit.boInit.set(false);
+                        Timber.e(e, "Terminal authentication initialization failed");
+                        callbackOnTerminalInteractionError(
+                                TerminalError.DEVICE_COMM_ERROR,
+                                "Terminal authentication initialization failed" + ", " + e.getMessage());
+                        return;
                     }
-                    switch(initResponse) {
+
+                    switch (initResponse) {
                         case INIT_CONNECTION_FAIL:
                         case INIT_CONNECTION_NOT_READY:
                         case INIT_EMV_CONFIG_FAIL:
-                            // Leave the SDK uninitialized so a subsequent attempt (e.g. enabling
-                            // Mutual Authentication) can re-run Credit.init().
+                            // Leave the SDK uninitialized for a subsequent connection attempt.
                             Credit.boInit.set(false);
-                            callbackOnTerminalInteractionError(TerminalError.DEVICE_COMM_ERROR, initResponse.toString());
+                            callbackOnTerminalInteractionError(TerminalError.DEVICE_COMM_ERROR,
+                                    initResponse.toString());
                             break;
                         case OK:
                             Puck1000Controller.this.handleOnConnected();
@@ -365,10 +359,64 @@ public class Puck1000Controller implements TerminalController {
                             Credit.boInit.set(false);
                             callbackOnTerminalInteractionError(TerminalError.GENERAL_ERROR, initResponse.toString());
                     }
+                } else {
+                    Puck1000Controller.this.handleOnConnected();
                 }
-                else Puck1000Controller.this.handleOnConnected();
             });
         }
+    }
+
+    /**
+     * The only Credit.init() entry point in this controller. All reinitialization paths must honor the same configured
+     * authentication mode.
+     *
+     * <p>Caller must execute off the UI thread because certificate issuance and
+     * Android Keystore access can block.</p>
+     */
+    private ReturnCode initializeCreditForCurrentMode() throws Exception {
+        if (apigeeConfig == null) {
+            return Credit.init(context, AppContext.KERNEL_DEBUG);
+        }
+
+        // Match the CSR subject used by the working Castles/Apigee reference.
+        // The application-scoped storage identity is deliberately separate from the CSR CN.
+        String identity = certificateIdentity(apigeeConfig);
+
+        String subjectDn =
+                "CN=GP-PUCK1000," +
+                        "OU=Payment," +
+                        "O=GlobalPayments," +
+                        "L=Locality,ST=State,"+
+                        "C=US,E=support@globalpay.com";
+
+        ApigeeCertificateLifecycle lifecycle = new ApigeeCertificateLifecycle(
+                context,
+                apigeeConfig,
+                subjectDn,
+                "GP-PUCK1000",
+                "GlobalPayments");
+        return CastlesAuthenticationAdapter.initialize(
+                context,
+                AppContext.KERNEL_DEBUG,
+                lifecycle,
+                identity);
+    }
+
+    /**
+     * Stable SDK-local enrollment identity. No App Key or other credential is persisted here.
+     */
+    private static String certificateIdentity(ApigeeConfig config) throws Exception {
+        config.validate();
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(
+                (config.getEnvironment().name() + ":" + config.getAppId())
+                        .getBytes(StandardCharsets.UTF_8));
+        StringBuilder result = new StringBuilder(32);
+        for (int index = 0; index < 16; index++) {
+            int value = digest[index] & 0xff;
+            result.append(Character.forDigit(value >>> 4, 16));
+            result.append(Character.forDigit(value & 0x0f, 16));
+        }
+        return result.toString();
     }
 
     @Override
@@ -377,8 +425,7 @@ public class Puck1000Controller implements TerminalController {
 
         connected = false;
         processing = false;
-        // Clear the SDK init flag so the next connection re-runs Credit.init() with the mutual-auth
-        // mode selected at that time, rather than silently reusing this session's initialization.
+        //Force a fresh Credit initialization on the next connection.
         Credit.boInit.set(false);
         completeCdcvmConfirmation(false);
         terminalListener.onDisconnected();
@@ -389,16 +436,22 @@ public class Puck1000Controller implements TerminalController {
 
     }
 
-
-    /** Send Stuff **/
+    /**
+     * Send Stuff
+     **/
     public void sendFinalConfirmationResult(boolean confirmed) {
-        Timber.d("sendFinalConfirmationResult invoked; amount = %s; confirmed = %s", terminalRequest.getTotalAmount(), confirmed);
+        Timber.d("sendFinalConfirmationResult invoked; amount = %s; confirmed = %s", terminalRequest.getTotalAmount(),
+                confirmed);
 
         if (!connected) {
             Timber.w("Terminal disconnected before the transaction could be initiated.");
-            this.callbackOnTerminalInteractionError(TerminalError.INITIALIZATION_ERROR, "The terminal is not connected.");
-        }
-        else if (confirmed && terminalRequest.getTotalAmount() != null && (terminalRequest.getTotalAmount() > 0L || terminalRequest.getTransactionType() == TransactionType.TOKENIZE) || confirmed && terminalRequest.getTransactionType() == TransactionType.SVA || confirmed && terminalRequest.getTransactionType() == TransactionType.REVERSAL || confirmed && terminalRequest.getTransactionType() == TransactionType.VERIFY) {
+            this.callbackOnTerminalInteractionError(TerminalError.INITIALIZATION_ERROR,
+                    "The terminal is not connected.");
+        } else if (confirmed && terminalRequest.getTotalAmount() != null && (terminalRequest.getTotalAmount() > 0L ||
+                terminalRequest.getTransactionType() == TransactionType.TOKENIZE) ||
+                confirmed && terminalRequest.getTransactionType() == TransactionType.SVA ||
+                confirmed && terminalRequest.getTransactionType() == TransactionType.REVERSAL ||
+                confirmed && terminalRequest.getTransactionType() == TransactionType.VERIFY) {
             if (!this.isDeviceEmvCapable()) {
                 Timber.d("sendFinalConfirmationResult: Terminal is not EMV capable. Waiting for swipe...");
                 // TODO: Wait for swipe
@@ -412,12 +465,14 @@ public class Puck1000Controller implements TerminalController {
                 /* { "txnAmount" : "", "txnCurrency" : "USD", "txnType" : "SALE" } V0.0.01 */
                 /* {"txnAmount":"","txnContinue":{},"txnCurrency":"USD","txnType":"SALE"} V0.0.02 */
                 long amount = terminalRequest.getTotalAmount();
-                if (terminalRequest.getTransactionType() == TransactionType.VERIFY){
+                if (terminalRequest.getTransactionType() == TransactionType.VERIFY) {
                     amount = 0L;
                 }
 
                 String rawRequest;
-                if (terminalRequest.getTransactionType() == TransactionType.REFUND || terminalRequest.getTransactionType() == TransactionType.PARTIAL_REFUND || terminalRequest.getTransactionType() == TransactionType.REVERSAL) {
+                if (terminalRequest.getTransactionType() == TransactionType.REFUND ||
+                        terminalRequest.getTransactionType() == TransactionType.PARTIAL_REFUND ||
+                        terminalRequest.getTransactionType() == TransactionType.REVERSAL) {
                     rawRequest = createTxnRequestJson(TxnType.REFUND, amount);
                 } else {
                     rawRequest = createTxnRequestJson(TxnType.SALE, amount);
@@ -448,8 +503,7 @@ public class Puck1000Controller implements TerminalController {
                     this.callbackOnTerminalInteractionError(TerminalError.TRANSACTION_ERROR, e.getMessage());
                 }
             }
-        }
-        else { // CANCEL IT
+        } else { // CANCEL IT
             TerminalResponse terminalResponse = new TerminalResponse(terminalRequest.getTerminalAction());
             terminalResponse.setTerminalDecisionType(TerminalDecisionType.TRANSACTION_CANCELLED);
             callbackOnTerminalResponse(terminalResponse);
@@ -458,11 +512,15 @@ public class Puck1000Controller implements TerminalController {
     }
 
     public void sendOnlineProcessingResult(TerminalInteractionResult result) {
-        Timber.d("sendOnlineProcessingResult() called with: result=[%s].", new Object[]{result});
+        Timber.d("sendOnlineProcessingResult() called with: result=[%s].", new Object[] {result});
         GatewayResponse response = result.getGatewayResponse();
-        if (response.getCardDataSourceType() != CardDataSourceType.SCR && response.getCardDataSourceType() != CardDataSourceType.CONTACTLESS_EMV) {
-            this.callbackOnTerminalInteractionError(TerminalError.INVALID_REQUEST, "The terminal is unable to complete processing of the transaction.");
-            Timber.w("Terminal processing not available for host responses to transactions performed with Card Data Sourced from: [%s]", response.getCardDataSourceType());
+        if (response.getCardDataSourceType() != CardDataSourceType.SCR &&
+                response.getCardDataSourceType() != CardDataSourceType.CONTACTLESS_EMV) {
+            this.callbackOnTerminalInteractionError(TerminalError.INVALID_REQUEST,
+                    "The terminal is unable to complete processing of the transaction.");
+            Timber.w(
+                    "Terminal processing not available for host responses to transactions performed with Card Data Sourced from: [%s]",
+                    response.getCardDataSourceType());
         } else {
             handleHostResponse(response);
         }
@@ -483,28 +541,30 @@ public class Puck1000Controller implements TerminalController {
 
         // Set minimum provisional amount 0.01 if provisional transaction is enabled
         if (provisionalTransactionEnabled && terminalAction == TerminalAction.TENDER_GOODS) {
-            Timber.tag(TAG).d("sendRequest: Provisional transaction enabled. Setting provisional amount to %s", PROVISIONAL_CONTACTLESS_POLLING_AMOUNT);
+            Timber.tag(TAG).d("sendRequest: Provisional transaction enabled. Setting provisional amount to %s",
+                    PROVISIONAL_CONTACTLESS_POLLING_AMOUNT);
             finalTransactionAmount = terminalRequest.getTotalAmount() == null ? 0L : terminalRequest.getTotalAmount();
             terminalRequest.setTotalAmount(PROVISIONAL_CONTACTLESS_POLLING_AMOUNT);
         }
 
         this.terminalRequest = terminalRequest;
         Timber.d("sendRequest: Terminal Action: " + terminalAction);
-        if(terminalAction == TerminalAction.SETUP) {
+        if (terminalAction == TerminalAction.SETUP) {
             Timber.d("Terminal Action is SETUP. Performing terminal configuration...");
             // TODO: Terminal Configuration
-//            terminalTransactionConfiguration = terminalRequest.getTerminalConfiguration();
-//            configureTerminal(transactionConfiguration);
-        } else if(terminalAction == TerminalAction.INFO) {
+            //            terminalTransactionConfiguration = terminalRequest.getTerminalConfiguration();
+            //            configureTerminal(transactionConfiguration);
+        } else if (terminalAction == TerminalAction.INFO) {
             // TODO: Get Device Info
-//            getDeviceInfo();
-        } else if (terminalAction != TerminalAction.TENDER_GOODS && terminalAction != TerminalAction.TENDER_SERVICES && terminalAction != TerminalAction.TENDER_REFUND) {
+            //            getDeviceInfo();
+        } else if (terminalAction != TerminalAction.TENDER_GOODS && terminalAction != TerminalAction.TENDER_SERVICES &&
+                terminalAction != TerminalAction.TENDER_REFUND) {
             if (terminalAction == TerminalAction.START_CARD) {
                 proceedWithStartCard();
-            }
-            else {
+            } else {
                 Timber.e("Unsupported terminal action in: terminalRequest=[%s]", terminalRequest);
-                callbackOnTerminalInteractionError(TerminalError.INVALID_REQUEST, String.format("Unsupported terminal action=[%s]", terminalAction));
+                callbackOnTerminalInteractionError(TerminalError.INVALID_REQUEST,
+                        String.format("Unsupported terminal action=[%s]", terminalAction));
             }
         } else {
             proceedWithStartTenderTransaction();
@@ -533,7 +593,8 @@ public class Puck1000Controller implements TerminalController {
         processing = true;
         awaitingHostProcessingResult = true;
         awaitingHostProcessingAfterCardRemoval = false;
-        TerminalInteractionRequest terminalInteractionRequest = new TerminalInteractionRequest(TerminalInteractionType.HOST_PROCESSING);
+        TerminalInteractionRequest terminalInteractionRequest =
+                new TerminalInteractionRequest(TerminalInteractionType.HOST_PROCESSING);
         terminalInteractionRequest.setCardData(cardData);
         if (provisionalTransactionEnabled && finalTransactionAmount > 0L) {
             Timber.tag(TAG).d("sendRequestHostProcessing: Setting final amount to %s", finalTransactionAmount);
@@ -546,7 +607,8 @@ public class Puck1000Controller implements TerminalController {
 
     @Override
     public void sendTerminalInteractionResult(TerminalInteractionResult terminalInteractionResult) {
-        Timber.d("sendTerminalInteractionResult() called with: terminalInteractionResult=[%s]", terminalInteractionResult);
+        Timber.d("sendTerminalInteractionResult() called with: terminalInteractionResult=[%s]",
+                terminalInteractionResult);
         if (terminalInteractionResult.getInteractionType() != null) {
             switch (terminalInteractionResult.getInteractionType()) {
                 case HOST_PROCESSING:
@@ -567,7 +629,8 @@ public class Puck1000Controller implements TerminalController {
                     break;
             }
         } else {
-            this.callbackOnTerminalInteractionError(TerminalError.INVALID_REQUEST, "Invalid interaction type requested.");
+            this.callbackOnTerminalInteractionError(TerminalError.INVALID_REQUEST,
+                    "Invalid interaction type requested.");
         }
     }
 
@@ -583,7 +646,8 @@ public class Puck1000Controller implements TerminalController {
     }
 
     public void sendApplicationSelectionResult(int selectedApplicationIndex) {
-        Timber.d("sendApplicationSelectionResult() called with selectedApplicationIndex=[%s]", selectedApplicationIndex);
+        Timber.d("sendApplicationSelectionResult() called with selectedApplicationIndex=[%s]",
+                selectedApplicationIndex);
         logEmvSelectionState("sendApplicationSelectionResult: applying selected index");
         try {
             synchronized (emvSelectionLock) {
@@ -638,8 +702,9 @@ public class Puck1000Controller implements TerminalController {
     // selection UI to the client app, then blocks the calling (SDK flow) thread until
     // sendApplicationSelectionResult() records the choice and calls releaseBlocking().
     private void handleApplicationSelection(B0012_AppSelect event) {
-        Timber.tag(TAG).d( "eventHandle: Application Selection: %s" , event.toString());
-        TerminalInteractionRequest request = new TerminalInteractionRequest(TerminalInteractionType.EMV_APPLICATION_SELECTION);
+        Timber.tag(TAG).d("eventHandle: Application Selection: %s", event.toString());
+        TerminalInteractionRequest request =
+                new TerminalInteractionRequest(TerminalInteractionType.EMV_APPLICATION_SELECTION);
         List<CommAppBean> list = event.list;
         if (list == null || list.isEmpty()) {
             synchronized (emvSelectionLock) {
@@ -681,29 +746,38 @@ public class Puck1000Controller implements TerminalController {
         ThreadPoolManager.INSTANCE.blocking();
         logEmvSelectionState("eventHandle: B0012_AppSelect resumed after selection");
     }
-    /** Proceed with Stuff **/
+
+    /**
+     * Proceed with Stuff
+     **/
     private void proceedWithStartCard() {
         // TODO: Proceed with Start card
     }
 
     private void proceedWithStartTenderTransaction() {
-        Timber.d("proceedWithStartTenderTransaction() called."+terminalRequest.getSurchargeAmount());
+        Timber.d("proceedWithStartTenderTransaction() called." + terminalRequest.getSurchargeAmount());
         if (this.isDeviceEmvCapable()) {
-            Timber.d("proceedWithStartTenderTransaction: Terminal is EMV capable. Requesting final amount confirmation.");
+            Timber.d(
+                    "proceedWithStartTenderTransaction: Terminal is EMV capable. Requesting final amount confirmation.");
             TerminalInteractionRequest request;
 
             request = new TerminalInteractionRequest(TerminalInteractionType.FINAL_AMOUNT_CONFIRMATION);
             request.setFinalAmount(terminalRequest.getTotalAmount());
             callbackOnTerminalInteractionRequest(request);
         } else {
-            Timber.d("proceedWithStartTenderTransaction: Terminal is not EMV capable. Sending final confirmation result as true.");
+            Timber.d(
+                    "proceedWithStartTenderTransaction: Terminal is not EMV capable. Sending final confirmation result as true.");
             sendFinalConfirmationResult(true);
         }
     }
 
-    /** Update Stuff **/
+    /**
+     * Update Stuff
+     **/
     @Override
-    public void updateTerminal(@NotNull TerminalUpdateType terminalUpdateType, @Nullable Map<String, String> credentials, @Nullable String version, @NonNull UpdateListener updateListener) {
+    public void updateTerminal(@NotNull TerminalUpdateType terminalUpdateType,
+            @Nullable Map<String, String> credentials, @Nullable String version,
+            @NonNull UpdateListener updateListener) {
         Timber.d("updateTerminal() called with terminalUpdateType=%s, credentials=%s, version=%s",
                 terminalUpdateType, credentials, version);
 
@@ -716,11 +790,13 @@ public class Puck1000Controller implements TerminalController {
 
             case RKI:
                 // TODO Handle RKI update
-                updateListener.onTerminalUpdateError(TerminalError.INVALID_REQUEST, "RKI updates are yet to be supported for PUCK1000.");
+                updateListener.onTerminalUpdateError(TerminalError.INVALID_REQUEST,
+                        "RKI updates are yet to be supported for PUCK1000.");
                 break;
             case KERNEL:
                 //TODO Handle Kernel update
-                updateListener.onTerminalUpdateError(TerminalError.INVALID_REQUEST, "Kernel updates are yet to be supported for PUCK1000.");
+                updateListener.onTerminalUpdateError(TerminalError.INVALID_REQUEST,
+                        "Kernel updates are yet to be supported for PUCK1000.");
                 // startOTAEMVUpdate();
             default:
                 // Handle default case
@@ -732,10 +808,11 @@ public class Puck1000Controller implements TerminalController {
         Timber.d("startOTAEMVUpdate() called.");
         if (!connected) {
             Timber.w("Terminal disconnected before the OTA update could be initiated.");
-            this.callbackOnTerminalInteractionError(TerminalError.INITIALIZATION_ERROR, "The terminal is not connected.");
+            this.callbackOnTerminalInteractionError(TerminalError.INITIALIZATION_ERROR,
+                    "The terminal is not connected.");
             return;
         }
-        try{
+        try {
             TxnRequestBean tnx = new TxnRequestBean();
             tnx.txnType = TxnType.OTA_EMV_CONFIG;
             //TODO : Add OTA EMV config file name and path
@@ -752,7 +829,8 @@ public class Puck1000Controller implements TerminalController {
         Timber.d("startOTAFirmwareUpdate() called.");
         if (!connected) {
             Timber.w("Terminal disconnected before the OTA update could be initiated.");
-            mTerminalVersionUpdateListener.onTerminalUpdateError(TerminalError.INITIALIZATION_ERROR, "The terminal is not connected.");
+            mTerminalVersionUpdateListener.onTerminalUpdateError(TerminalError.INITIALIZATION_ERROR,
+                    "The terminal is not connected.");
             return;
         }
         try {
@@ -783,30 +861,34 @@ public class Puck1000Controller implements TerminalController {
     private String createTxnRequestJsonOTA(TxnType txnType, FileInfoBean firmwareFileInfoBean) {
         TxnRequestBean txnRequestBean = new TxnRequestBean();
         txnRequestBean.txnType = txnType;
-        txnRequestBean.txnFileInfoList=List.of(firmwareFileInfoBean);
+        txnRequestBean.txnFileInfoList = List.of(firmwareFileInfoBean);
         String response = new Gson().toJson(txnRequestBean);
         Timber.tag(TAG).e("createTxnRequestJson: %s", response);
         return response;
     }
 
     @Override
-    public void updateTerminalSetting(TerminalSettingType terminalSettingsType, String terminalSettingsValue, TerminalUpdateSettingListener terminalUpdateSettingListener) {
-Timber.d("updateTerminalSetting() called with: terminalSettingsType=[%s], terminalSettingsValue=[%s]", terminalSettingsType, terminalSettingsValue);
+    public void updateTerminalSetting(TerminalSettingType terminalSettingsType, String terminalSettingsValue,
+            TerminalUpdateSettingListener terminalUpdateSettingListener) {
+        Timber.d("updateTerminalSetting() called with: terminalSettingsType=[%s], terminalSettingsValue=[%s]",
+                terminalSettingsType, terminalSettingsValue);
     }
 
-
-    /** Uncategorized **/
+    /**
+     * Uncategorized
+     **/
     @Override
-    public void readTerminalSetting(TerminalSettingType terminalSettingsType, TerminalReadSettingListener terminalReadSettingListener) {
-Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", terminalSettingsType);
+    public void readTerminalSetting(TerminalSettingType terminalSettingsType,
+            TerminalReadSettingListener terminalReadSettingListener) {
+        Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", terminalSettingsType);
     }
 
     private void resetFields() {
         Timber.d("resetFields() called.");
-//        requestDipCount = 1;
-//        availableAids = null;
-//        selectedAid = null;
-//        currentAid = null;
+        //        requestDipCount = 1;
+        //        availableAids = null;
+        //        selectedAid = null;
+        //        currentAid = null;
         synchronized (emvSelectionLock) {
             availableApplications.clear();
             pendingAppSelectEvent = null;
@@ -823,17 +905,18 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
         shouldRequestChkCardOnRemove = false;
         countRetry = 0;
         technicalFallbackInitiated = false;
-//        cardData = null;
-//        dataSource = null;
-//        reversalRequired = false;
+        //        cardData = null;
+        //        dataSource = null;
+        //        reversalRequired = false;
         processing = false;
         awaitingHostProcessingResult = false;
         lastEmittedTerminalStatus = null;
-//        awaitingCancelCommandResponse.set(false);
-//        hostRequestCardData = null;
-//        sendStopCommandAfterOnlineProcessingRequested = false;
+        //        awaitingCancelCommandResponse.set(false);
+        //        hostRequestCardData = null;
+        //        sendStopCommandAfterOnlineProcessingRequested = false;
     }
-//Added EMV_AID_FLOW trace logs so you can confirm exact sequence
+
+    //Added EMV_AID_FLOW trace logs so you can confirm exact sequence
     private void logEmvSelectionState(String step) {
         Timber.tag("EMV_AID_FLOW").d(
                 "%s | awaitingSelection=%s, appCount=%s, awaitingChkCard=%s, awaitingHostResult=%s, awaitingHostAfterRemoval=%s, processing=%s",
@@ -847,19 +930,21 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
         );
     }
 
-    /** Handle Stuff **/
+    /**
+     * Handle Stuff
+     **/
     private void handleOnConnected() {
         Puck1000Controller.this.connected = true;
         Puck1000Controller.this.processing = false;
-//        if(isDeviceEmvCapable()) {
-//            Puck1000Controller.this.terminalInfo = new TerminalInfo();
-//            Puck1000Controller.this.terminalInfo.setTerminalType(terminalConfiguration.getTerminalType());
-//            Puck1000Controller.this.callbackOnTerminalConnected();
-//        }
-//        else {
-            Puck1000Controller.this.getTerminalInfo();
-            Puck1000Controller.this.callbackOnTerminalConnected();
-//        }
+        //        if(isDeviceEmvCapable()) {
+        //            Puck1000Controller.this.terminalInfo = new TerminalInfo();
+        //            Puck1000Controller.this.terminalInfo.setTerminalType(terminalConfiguration.getTerminalType());
+        //            Puck1000Controller.this.callbackOnTerminalConnected();
+        //        }
+        //        else {
+        Puck1000Controller.this.getTerminalInfo();
+        Puck1000Controller.this.callbackOnTerminalConnected();
+        //        }
     }
 
     private String getTxnType(B0004_ShowTxnResult event) {
@@ -896,7 +981,7 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
         }
     }
 
-    private void requestChkCardCommand() {;
+    private void requestChkCardCommand() {
         try {
             awaitingChkCardResult = true;
             processing = true;
@@ -918,7 +1003,8 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
         }
 
         callbackOnTerminalStatusUpdated(TerminalStatus.SEE_PHONE);
-        TerminalInteractionRequest request = new TerminalInteractionRequest(TerminalInteractionType.REQUEST_PROCEED_HOST_PROCESSING);
+        TerminalInteractionRequest request =
+                new TerminalInteractionRequest(TerminalInteractionType.REQUEST_PROCEED_HOST_PROCESSING);
         callbackOnTerminalInteractionRequest(request);
 
         boolean confirmed = waitForCdcvmConfirmation();
@@ -934,7 +1020,8 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                 // the integrator still receives a final transaction response.
                 completeAsCancelled(TxnResult.USER_CANCEL);
             } else {
-                callbackOnTerminalInteractionError(TerminalError.TRANSACTION_ERROR, "CDCVM confirmation was cancelled.");
+                callbackOnTerminalInteractionError(TerminalError.TRANSACTION_ERROR,
+                        "CDCVM confirmation was cancelled.");
             }
         }
     }
@@ -990,6 +1077,7 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
             return awaitingApplicationSelection;
         }
     }
+
     public Boolean isSignatureRequired() {
         return isSignatureRequired;
     }
@@ -1013,7 +1101,8 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
         if (hostResponse.isGatewayTimeout()) {
             terminalResponse.setTerminalDecisionType(TerminalDecisionType.REVERSAL_REQUIRED);
         } else {
-            terminalResponse.setTerminalDecisionType(hostResponse.isApproved() ? TerminalDecisionType.APPROVED_ONLINE : TerminalDecisionType.DECLINED_ONLINE);
+            terminalResponse.setTerminalDecisionType(hostResponse.isApproved() ? TerminalDecisionType.APPROVED_ONLINE :
+                    TerminalDecisionType.DECLINED_ONLINE);
         }
         terminalResponse.setGatewayTransactionId(hostResponse.getGatewayTransactionId());
         terminalResponse.setPosReferenceId(hostResponse.getPosReferenceId());
@@ -1023,8 +1112,9 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
         callbackOnTerminalResponse(terminalResponse);
     }
 
-
-    /** Callbacks **/
+    /**
+     * Callbacks
+     **/
     private void callbackOnTerminalConnected() {
         Timber.d("callbackOnTerminalConnected() called.");
         terminalListener.onConnected(terminalInfo);
@@ -1057,8 +1147,9 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
         proceedWithStartTenderTransaction();
     }
 
-
-    /** Implementations **/
+    /**
+     * Implementations
+     **/
     private class PaymentsCallbackMarshaller implements PaymentCallback {
 
         @Override
@@ -1074,25 +1165,26 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
         @Override
         public BaseEvent eventHandle(BaseEvent baseEvent) {
             Timber.tag(TAG).d("eventHandle: base Event: %s", baseEvent.toString());
-            try{
+            try {
                 if (baseEvent instanceof B0001_PollCardCountdown) {
-                    B0001_PollCardCountdown event = (B0001_PollCardCountdown) baseEvent;
-                }
-                else if (baseEvent instanceof B0002_PollCardRestart) {
-                    B0002_PollCardRestart event = (B0002_PollCardRestart) baseEvent;
-                }
-                else if (baseEvent instanceof B0003_PollCardSeePhone) {
-                    B0003_PollCardSeePhone event = (B0003_PollCardSeePhone) baseEvent;
+                    B0001_PollCardCountdown event = (B0001_PollCardCountdown)baseEvent;
+                } else if (baseEvent instanceof B0002_PollCardRestart) {
+                    B0002_PollCardRestart event = (B0002_PollCardRestart)baseEvent;
+                } else if (baseEvent instanceof B0003_PollCardSeePhone) {
+                    B0003_PollCardSeePhone event = (B0003_PollCardSeePhone)baseEvent;
                     Puck1000Controller.this.requestCdcvmConfirmationAndBlock();
-                }
-                else if (baseEvent instanceof B0004_ShowTxnResult) { // 3
-                    B0004_ShowTxnResult event = (B0004_ShowTxnResult) baseEvent;
+                } else if (baseEvent instanceof B0004_ShowTxnResult) { // 3
+                    B0004_ShowTxnResult event = (B0004_ShowTxnResult)baseEvent;
                     Timber.tag(TAG).d("eventHandle: Transaction Result: %s", event.txnResult);
                     Timber.tag(TAG).d("eventHandle: Transaction Type: %s", getTxnType(event));
+                    if (event.versionBean != null) {
+                        Timber.tag(TAG).d("eventHandle: Version Response: %s", event.versionBean);
+                        cachedVersionBean = event.versionBean;
+                    }
                     final boolean isChkCardTxn = isTxnType(event, "CHK_CARD");
                     final boolean isOTAEMV = isTxnType(event, "OTA_EMV_CONFIG");
                     final boolean isOTAFIRMWARE = isTxnType(event, "OTA_FIRMWARE");
-                    switch(event.txnResult) {
+                    switch (event.txnResult) {
                         case TIMEOUT:
                         case FAIL:
                             if (isChkCardTxn) {
@@ -1101,18 +1193,24 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                             }
 
                             if (isOTAEMV) {
-                                ThreadPoolManager.INSTANCE.getSingleExecutor().submit(() -> mTerminalVersionUpdateListener.onTerminalUpdateError(TerminalError.CONFIGURATION_ERROR, event.errorMsg));
+                                ThreadPoolManager.INSTANCE.getSingleExecutor()
+                                        .submit(() -> mTerminalVersionUpdateListener.onTerminalUpdateError(
+                                                TerminalError.CONFIGURATION_ERROR, event.errorMsg));
                                 break;
                             }
-                            if(isOTAFIRMWARE) {
-                                ThreadPoolManager.INSTANCE.getSingleExecutor().submit(() -> mTerminalVersionUpdateListener.onTerminalUpdateError(TerminalError.FIRMWARE_NOT_SUPPORTED, event.errorMsg));
+                            if (isOTAFIRMWARE) {
+                                ThreadPoolManager.INSTANCE.getSingleExecutor()
+                                        .submit(() -> mTerminalVersionUpdateListener.onTerminalUpdateError(
+                                                TerminalError.FIRMWARE_NOT_SUPPORTED, event.errorMsg));
                                 break;
                             }
 
                             if (cancel.get()) {
                                 // The terminal aborted the transaction because a cancellation was
                                 // requested. Report it as a cancellation instead of a failure.
-                                Timber.tag(TAG).d("Transaction result [%s] received after a cancel request. Reporting as cancelled.", event.txnResult);
+                                Timber.tag(TAG)
+                                        .d("Transaction result [%s] received after a cancel request. Reporting as cancelled.",
+                                                event.txnResult);
                                 completeAsCancelled(event.txnResult);
                                 break;
                             }
@@ -1134,11 +1232,14 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                             if (isChkCardTxn) {
                                 awaitingChkCardResult = false;
                                 Timber.d("CHK_CARD command completed with SUCCESS");
-                                Timber.d("eventHandle: event chkCardBean is inserted %s", event.chkCardBean != null ? event.chkCardBean.getInserted() : null);
-                                Timber.d("eventHandle: event chkCardBean is tapped %s", event.chkCardBean != null ? event.chkCardBean.getTapped() : null);
+                                Timber.d("eventHandle: event chkCardBean is inserted %s",
+                                        event.chkCardBean != null ? event.chkCardBean.getInserted() : null);
+                                Timber.d("eventHandle: event chkCardBean is tapped %s",
+                                        event.chkCardBean != null ? event.chkCardBean.getTapped() : null);
                                 TerminalStatus chkCardStatus = getChkCardStatus(event.txnResponseBean);
                                 Puck1000Controller.this.callbackOnTerminalStatusUpdated(chkCardStatus);
-                                if (awaitingHostProcessingAfterCardRemoval && chkCardStatus == TerminalStatus.CARD_REMOVED_AFTER_TRANSACTION_COMPLETE) {
+                                if (awaitingHostProcessingAfterCardRemoval &&
+                                        chkCardStatus == TerminalStatus.CARD_REMOVED_AFTER_TRANSACTION_COMPLETE) {
                                     awaitingHostProcessingAfterCardRemoval = false;
                                     sendRequestHostProcessing(Puck1000Controller.this.cardData);
                                 }
@@ -1150,10 +1251,10 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                                     mTerminalVersionUpdateListener.onTerminalUpdateSuccess();
                                 }
                                 Timber.tag(TAG).d("onTerminalUpdateSuccess: %s process", getTxnType(event));
-                                    doOTAFirmwareUpdate();
+                                doOTAFirmwareUpdate();
                                 break;
                             }
-                            if(isOTAEMV){
+                            if (isOTAEMV) {
                                 if (mTerminalVersionUpdateListener != null) {
                                     mTerminalVersionUpdateListener.onTerminalUpdateSuccess();
                                 }
@@ -1163,10 +1264,12 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                             }
 
                             TxnResponseBean cardResponse = event.txnResponseBean;
-                            if(event.txnType == TxnType.CONTINUE) {
+                            if (event.txnType == TxnType.CONTINUE) {
                                 Timber.d("Received CONTINUE response from device. Processing host response...");
                                 cardResponse = cardResponseTemp;
-                            } else if((event.txnType == TxnType.SALE || event.txnType == TxnType.REFUND) && event.txnResponseBean.getEntryMode() == EntryMode.CONTACT && event.txnResponseBean.getEmvResult() == EMVResult.GO_ONLINE) {
+                            } else if ((event.txnType == TxnType.SALE || event.txnType == TxnType.REFUND) &&
+                                    event.txnResponseBean.getEntryMode() == EntryMode.CONTACT &&
+                                    event.txnResponseBean.getEmvResult() == EMVResult.GO_ONLINE) {
                                 Timber.d("Received SALE or REFUND response from device. Processing card data...");
                                 // Cache the original response so CONTINUE can complete with the same card payload.
                                 cardResponseTemp = event.txnResponseBean;
@@ -1174,7 +1277,7 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                                 break;
                             }
 
-                            if(cardResponse != null) {
+                            if (cardResponse != null) {
                                 Timber.tag(TAG).d("eventHandle: Card Response: %s", cardResponse.toString());
                                 isSignatureRequired = cardResponse.getSignatureRequired();
                                 CardData cardData = new CardData();
@@ -1190,10 +1293,11 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                                 // endTrack2Data "607308F6123B44D11B0C3CEA8389B3221AA415BC057DCCA02AFFBD0A627A36CA9EF2ED104273D545F4F7045AD064E511"
                                 // encTrack2Ksn "FFFF9876543210E0002E"
 
-//                                cardData.setAvsType(cardResponse);
+                                //                                cardData.setAvsType(cardResponse);
 
                                 // A fallback swipe happens only after the chip interface has failed MAX_RETRY times.
-                                boolean isFallbackSwipe = countRetry >= MAX_RETRY && cardResponse.getEntryMode() == EntryMode.MSR;
+                                boolean isFallbackSwipe =
+                                        countRetry >= MAX_RETRY && cardResponse.getEntryMode() == EntryMode.MSR;
                                 if (isFallbackSwipe) {
                                     cardData.setCardDataSource(CardDataSourceType.FALLBACK);
                                 } else {
@@ -1201,15 +1305,18 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                                 }
                                 // Resetting the retry count after a successful card read
                                 countRetry = 0;
-                                if (cardResponse.getEntryMode() != EntryMode.MSR && !TextUtils.isEmpty(cardResponse.getEmvTagData())) {
-                                    ArrayList<TlvObject> emvTags = new ArrayList<>(ConstructedTlvObject.parse(cardResponse.getEmvTagData()));
+                                if (cardResponse.getEntryMode() != EntryMode.MSR &&
+                                        !TextUtils.isEmpty(cardResponse.getEmvTagData())) {
+                                    ArrayList<TlvObject> emvTags =
+                                            new ArrayList<>(ConstructedTlvObject.parse(cardResponse.getEmvTagData()));
 
                                     String serialNumber = get9F1EData();
                                     if (serialNumber != null) {
                                         // Check if default 9F1E tag is present in the list
                                         int tag9F1EIndex = -1;
                                         for (int index = 0; index < emvTags.size(); index++) {
-                                            if (emvTags.get(index).getTag().equals(Tag.fromTagDescriptor(EmvTagDescriptor.IFD_SERIAL_NUMBER))) {
+                                            if (emvTags.get(index).getTag().equals(Tag.fromTagDescriptor(
+                                                    EmvTagDescriptor.IFD_SERIAL_NUMBER))) {
                                                 tag9F1EIndex = index;
                                                 break;
                                             }
@@ -1221,48 +1328,50 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                                         }
 
                                         // Add 9F1E tag, computed from Serial number
-                                        TlvObjectBuilder builder = TlvObjectBuilder.create(EmvTagDescriptor.IFD_SERIAL_NUMBER);
+                                        TlvObjectBuilder builder =
+                                                TlvObjectBuilder.create(EmvTagDescriptor.IFD_SERIAL_NUMBER);
                                         builder.setValue(ByteUtils.hexStringToByteArray(serialNumber));
                                         emvTags.add(builder.build());
                                     }
                                     cardData.setEmvTlvData(emvTags);
                                 }
-//                                cardData.setCardType(cardResponse);
+                                //                                cardData.setCardType(cardResponse);
 
-//                                cardData.setEncryptedData(cardResponse.getEncTrack2Data());
+                                //                                cardData.setEncryptedData(cardResponse.getEncTrack2Data());
                                 cardData.setEncryptedData(cardResponse.getEncTrack2Data());
 
-//                                cardData.setCardholderAddress(cardResponse);
-//                                cardData.setCardholderName(cardResponse);
-//                                cardData.setCvmResult(cardResponse);
-//                                cardData.setCvv2(cardResponse);
-//                                cardData.setEncryptionType(cardResponse);
-//                                cardData.setExpirationDate(cardResponse);
-//                                cardData.setFallbackReason(cardResponse);
+                                //                                cardData.setCardholderAddress(cardResponse);
+                                //                                cardData.setCardholderName(cardResponse);
+                                //                                cardData.setCvmResult(cardResponse);
+                                //                                cardData.setCvv2(cardResponse);
+                                //                                cardData.setEncryptionType(cardResponse);
+                                //                                cardData.setExpirationDate(cardResponse);
+                                //                                cardData.setFallbackReason(cardResponse);
                                 cardData.setKsn(cardResponse.getEncTrack2KSN());
-//                                cardData.setLastChipRead(cardResponse);
-//                                cardData.setPackedEncryptedData(cardResponse);
+                                //                                cardData.setLastChipRead(cardResponse);
+                                //                                cardData.setPackedEncryptedData(cardResponse);
                                 cardData.setPan(cardResponse.getMaskPan());
                                 cardData.setPinBlock(cardResponse.getOnlinePinBlock());
                                 cardData.setPinKsn(cardResponse.getPinBlockKSN());
-//                                cardData.setPostalCode(cardResponse);
-//                                cardData.setTrack1(cardResponse);
-//                                cardData.setTrack2(cardResponse);
-//                                cardData.setTrack3(cardResponse);
+                                //                                cardData.setPostalCode(cardResponse);
+                                //                                cardData.setTrack1(cardResponse);
+                                //                                cardData.setTrack2(cardResponse);
+                                //                                cardData.setTrack3(cardResponse);
                                 // TODO: CVM Result
                                 // Add KSN and TrackData as tags?!
 
-                                if(cardResponse.getEntryMode() != EntryMode.MSR) {
+                                if (cardResponse.getEntryMode() != EntryMode.MSR) {
                                     // Initialize if needed
-                                    if(cardData.getEmvTlvData() == null) {
+                                    if (cardData.getEmvTlvData() == null) {
                                         cardData.setEmvTlvData(new ArrayList<>());
                                     }
 
                                     // Add the KSN as tag data
-                                    if(!TextUtils.isEmpty(cardData.getKsn())) {
-                                        TlvObjectBuilder builder = TlvObjectBuilder.create(EmvTagDescriptor.INGENICO_KSN);
+                                    if (!TextUtils.isEmpty(cardData.getKsn())) {
+                                        TlvObjectBuilder builder =
+                                                TlvObjectBuilder.create(EmvTagDescriptor.INGENICO_KSN);
                                         byte[] ksnBytes = ByteUtils.hexStringToByteArray(cardData.getKsn());
-                                        if(ksnBytes != null) {
+                                        if (ksnBytes != null) {
                                             builder.setValue(ksnBytes);
                                         }
 
@@ -1270,32 +1379,35 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                                     }
 
                                     // Add the track data as tag data
-                                    if(!TextUtils.isEmpty(cardData.getEncryptedData())) {
-                                        TlvObjectBuilder builder = TlvObjectBuilder.create(EmvTagDescriptor.INGENICO_ENCRYPTED_TRACK);
+                                    if (!TextUtils.isEmpty(cardData.getEncryptedData())) {
+                                        TlvObjectBuilder builder =
+                                                TlvObjectBuilder.create(EmvTagDescriptor.INGENICO_ENCRYPTED_TRACK);
                                         byte[] trackBytes = ByteUtils.hexStringToByteArray(cardData.getEncryptedData());
-                                        if(trackBytes != null) {
+                                        if (trackBytes != null) {
                                             builder.setValue(trackBytes);
                                         }
 
                                         cardData.getEmvTlvData().add(builder.build());
                                     }
-                                }else {
+                                } else {
                                     cardData.setTrack2(cardResponse.getEncTrack2Data());
                                 }
                                 Puck1000Controller.this.cardData = cardData;
                                 if (cardResponse == null) {
-                                    callbackOnTerminalInteractionError(TerminalError.TRANSACTION_ERROR, "Missing transaction response from terminal.");
+                                    callbackOnTerminalInteractionError(TerminalError.TRANSACTION_ERROR,
+                                            "Missing transaction response from terminal.");
                                     break;
                                 }
 
                                 if (cardResponse.getEntryMode() != EntryMode.MSR) {
-                                    if (event.txnType == TxnType.REFUND){
+                                    if (event.txnType == TxnType.REFUND) {
                                         sendRequestHostProcessing(Puck1000Controller.this.cardData);
                                         break;
                                     }
                                     EMVResult emvResult = cardResponse.getEmvResult();
                                     if (emvResult == null) {
-                                        callbackOnTerminalInteractionError(TerminalError.TRANSACTION_ERROR, "Missing EMV result from terminal response.");
+                                        callbackOnTerminalInteractionError(TerminalError.TRANSACTION_ERROR,
+                                                "Missing EMV result from terminal response.");
                                         break;
                                     }
 
@@ -1303,11 +1415,14 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                                         awaitingHostProcessingAfterCardRemoval = true;
                                         shouldRequestChkCardOnRemove = true;
                                         if (cardResponse.getEntryMode() == EntryMode.CONTACT) {
-                                            Puck1000Controller.this.callbackOnTerminalStatusUpdated(TerminalStatus.REMOVE_CARD);
+                                            Puck1000Controller.this.callbackOnTerminalStatusUpdated(
+                                                    TerminalStatus.REMOVE_CARD);
                                         } else {
-                                            Puck1000Controller.this.callbackOnTerminalStatusUpdated(TerminalStatus.CARD_DETECTED);
+                                            Puck1000Controller.this.callbackOnTerminalStatusUpdated(
+                                                    TerminalStatus.CARD_DETECTED);
                                         }
-                                        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(Puck1000Controller.this::continueAfterRemoveCardPrompt, 2000);
+                                        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                                                Puck1000Controller.this::continueAfterRemoveCardPrompt, 2000);
                                         break;
                                     } else if (emvResult == EMVResult.DECLINE) {
                                         TerminalResponse terminalResponse = new TerminalResponse(terminalAction);
@@ -1322,32 +1437,28 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                                         callbackOnTerminalResponse(terminalResponse);
                                         break;
                                     }
-                                }else{
+                                } else {
                                     if (!isFallbackSwipe && Boolean.TRUE.equals(cardResponse.getChipExisted())) {
-                                        Puck1000Controller.this.callbackOnTerminalStatusUpdated(TerminalStatus.ICC_SWIPE_DETECTED);
+                                        Puck1000Controller.this.callbackOnTerminalStatusUpdated(
+                                                TerminalStatus.ICC_SWIPE_DETECTED);
                                         break;
                                     }
                                     sendRequestHostProcessing(Puck1000Controller.this.cardData);
                                 }
-
                             }
-
-                            VersionBean versionResponse = event.versionBean;
-                            if(versionResponse != null) {
-                                Timber.tag(TAG).d("eventHandle: Version Response: %s", versionResponse.toString());
-                                // TODO: Handle Version Info (maybe...)
-                            }
-                        } break;
+                        }
+                        break;
                         default:
-                            callbackOnTerminalInteractionError(TerminalError.GENERAL_ERROR, "Unknown Transaction Result: " + event.txnResult);
+                            callbackOnTerminalInteractionError(TerminalError.GENERAL_ERROR,
+                                    "Unknown Transaction Result: " + event.txnResult);
                     }
 
-                    if (!awaitingChkCardResult && !awaitingHostProcessingResult && !awaitingHostProcessingAfterCardRemoval) {
+                    if (!awaitingChkCardResult && !awaitingHostProcessingResult &&
+                            !awaitingHostProcessingAfterCardRemoval) {
                         processing = false;
                     }
-                }
-                else if (baseEvent instanceof B0005_ShowLoading) { // 1
-                    B0005_ShowLoading event = (B0005_ShowLoading) baseEvent;
+                } else if (baseEvent instanceof B0005_ShowLoading) { // 1
+                    B0005_ShowLoading event = (B0005_ShowLoading)baseEvent;
                     //awaitingApplicationSelection Prevented WAITING_FOR_CARD from being re-fired while app selection is active.
                     if (!awaitingChkCardResult
                             && !awaitingHostProcessingResult
@@ -1363,19 +1474,15 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                             Puck1000Controller.this.callbackOnTerminalStatusUpdated(status);
                         }
                     }
-                }
-                else if (baseEvent instanceof B0006_ShowRemoveCard) {
-                    B0006_ShowRemoveCard event = (B0006_ShowRemoveCard) baseEvent;
+                } else if (baseEvent instanceof B0006_ShowRemoveCard) {
+                    B0006_ShowRemoveCard event = (B0006_ShowRemoveCard)baseEvent;
                     Puck1000Controller.this.callbackOnTerminalStatusUpdated(TerminalStatus.REMOVE_CARD);
-                }
-                else if (baseEvent instanceof B0009_AmountInput) {
-                    B0009_AmountInput event = (B0009_AmountInput) baseEvent;
-                }
-                else if (baseEvent instanceof B0010_ShowPollCard) {
-                    B0010_ShowPollCard event = (B0010_ShowPollCard) baseEvent;
-                }
-                else if (baseEvent instanceof B0011_ShowLoadingMsg) { // 2
-                    B0011_ShowLoadingMsg event = (B0011_ShowLoadingMsg) baseEvent;
+                } else if (baseEvent instanceof B0009_AmountInput) {
+                    B0009_AmountInput event = (B0009_AmountInput)baseEvent;
+                } else if (baseEvent instanceof B0010_ShowPollCard) {
+                    B0010_ShowPollCard event = (B0010_ShowPollCard)baseEvent;
+                } else if (baseEvent instanceof B0011_ShowLoadingMsg) { // 2
+                    B0011_ShowLoadingMsg event = (B0011_ShowLoadingMsg)baseEvent;
                     if (mTerminalVersionUpdateListener != null) {
                         ThreadPoolManager.INSTANCE.getSingleExecutor().submit(() -> {
                             mTerminalVersionUpdateListener.onProgress(50d, event.message);
@@ -1390,17 +1497,16 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                     if (lastEmittedTerminalStatus != status) {
                         Puck1000Controller.this.callbackOnTerminalStatusUpdated(status);
                     }
-                }
-                else if (baseEvent instanceof B0012_AppSelect) {
-                    handleApplicationSelection((B0012_AppSelect) baseEvent);
-                    Timber.tag(TAG).d("EMV_AID_FLOW: B0012_AppSelect event handled.%s", ((B0012_AppSelect) baseEvent).selectedAid);
-                }
-                else if (baseEvent instanceof B0016_PollCardFallback) {
+                } else if (baseEvent instanceof B0012_AppSelect) {
+                    handleApplicationSelection((B0012_AppSelect)baseEvent);
+                    Timber.tag(TAG).d("EMV_AID_FLOW: B0012_AppSelect event handled.%s",
+                            ((B0012_AppSelect)baseEvent).selectedAid);
+                } else if (baseEvent instanceof B0016_PollCardFallback) {
                     countRetry = MAX_RETRY;
                     technicalFallbackInitiated = true;
-                    Puck1000Controller.this.callbackOnTerminalStatusUpdated(TerminalStatus.TECHNICAL_FALLBACK_INITIATED);
-                }
-                else if (baseEvent instanceof B0013_AudioIndication) {
+                    Puck1000Controller.this.callbackOnTerminalStatusUpdated(
+                            TerminalStatus.TECHNICAL_FALLBACK_INITIATED);
+                } else if (baseEvent instanceof B0013_AudioIndication) {
                     B0013_AudioIndication event = (B0013_AudioIndication) baseEvent;
                     /* The SDK plays its own beep after this handler returns unless the event is
                        claimed, so claim it unless the integrator has opted in. Deliberately not
@@ -1408,11 +1514,11 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                     event.isHandleByAP = !DefaultBeepPolicy.isDefaultBeepEnabled();
                     Timber.tag(TAG).d("B0013_AudioIndication: entryMode=[%s], audioType=[%s], isHandleByAP=[%s]",
                             event.entryMode, event.audioType, event.isHandleByAP);
+                } else {
+                    Timber.d("Event process not implemented: %s", baseEvent);
                 }
-                else Timber.d("Event process not implemented: %s", baseEvent);
                 return baseEvent;
-            }
-            catch(Exception e) {
+            } catch (Exception e) {
                 Timber.e(e, "error handling event");
             }
 
@@ -1427,7 +1533,8 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
                     return CardDataSourceType.MSR;
                 case CONTACT:
                     return CardDataSourceType.SCR;
-                default: return null;
+                default:
+                    return null;
             }
         }
     }
@@ -1436,24 +1543,35 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
         Timber.d("doOTAEMVUpdate() called.");
     }
 
-    // used for processing OTA firmware updates, which require the certificate to be initialized before the update can proceed. This method retrieves the last certificate result and initializes the Credit library with the appropriate certificate information. If no certificate is found, it initializes the Credit library without any certificate information.
     private void doOTAFirmwareUpdate() {
-       /* CertDownloadUtil.CertificateResult lastCertResult = CertDownloadUtil.getLastCertificateResult();
-        if (lastCertResult != null) {
-            Credit.init(AppContext.context, AppContext.KERNEL_DEBUG,
-                    lastCertResult.getCertificatePem(),
-                    lastCertResult.getCertificatePriKeyPem(),
-                    lastCertResult.getCotsIntermediatePem(),
-                    lastCertResult.getPuckFullChainPem());
-        }
-        else {*/
-            Credit.init(AppContext.context, AppContext.KERNEL_DEBUG);
-      //  }
+        ThreadPoolManager.INSTANCE.getSingleExecutor().submit(() -> {
+            // Firmware installation can reset the reader's authentication session.
+            Credit.boInit.set(false);
+            try {
+                ReturnCode result = initializeCreditForCurrentMode();
+                if (result != ReturnCode.OK) {
+                    connected = false;
+                    Credit.boInit.set(false);
+                    callbackOnTerminalInteractionError(
+                            TerminalError.DEVICE_COMM_ERROR,
+                            "Firmware reinitialization failed: " + result);
+                } else {
+                    handleOnConnected();
+                }
+            } catch (Exception e) {
+                connected = false;
+                Credit.boInit.set(false);
+                Timber.e(e, "Firmware authentication reinitialization failed");
+                callbackOnTerminalInteractionError(
+                        TerminalError.DEVICE_COMM_ERROR,
+                        "Firmware authentication reinitialization failed");
+            }
+        });
     }
 
     /**
-     * Decides how to recover from a failed transaction: retry on the same interface, initiate a
-     * technical fallback, or surface the failure to the integrator.
+     * Decides how to recover from a failed transaction: retry on the same interface, initiate a technical fallback, or
+     * surface the failure to the integrator.
      */
     private void handleTransactionTimeoutAndFailure(@NonNull B0004_ShowTxnResult event) {
         if (hasErrorCode(event, ErrorCode.CL_TXN_LIMIT_EXCEEDED.getCode())) {
@@ -1510,9 +1628,8 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
     }
 
     /**
-     * Retries the transaction while the retry budget allows it. Once {@link #MAX_RETRY} attempts have
-     * been made, either a technical fallback is initiated (when the interface supports it) or the
-     * failure is reported to the integrator.
+     * Retries the transaction while the retry budget allows it. Once {@link #MAX_RETRY} attempts have been made, either
+     * a technical fallback is initiated (when the interface supports it) or the failure is reported to the integrator.
      */
     private void retryTransaction(@NonNull B0004_ShowTxnResult event, boolean fallbackNeeded) {
         if (countRetry < MAX_RETRY) {
@@ -1533,8 +1650,8 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
     }
 
     /**
-     * Reports a cancelled transaction rather than a generic error so the integrator always
-     * receives a final transaction response for a cancellation.
+     * Reports a cancelled transaction rather than a generic error so the integrator always receives a final transaction
+     * response for a cancellation.
      */
     private void completeAsCancelled(@Nullable TxnResult txnResult) {
         if (terminalAction == null) {
@@ -1552,9 +1669,8 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
     }
 
     /**
-     * Retry logic for failed transactions.
-     * If the transaction fails, we will retry up to MAX_RETRY times.
-     * If it still fails after MAX_RETRY attempts, we will initiate a technical fallback.
+     * Retry logic for failed transactions. If the transaction fails, we will retry up to MAX_RETRY times. If it still
+     * fails after MAX_RETRY attempts, we will initiate a technical fallback.
      */
     private void handleRetryOrFallback(@NonNull B0004_ShowTxnResult event, boolean isFallbackNeeded) {
         if (countRetry < MAX_RETRY) {
@@ -1589,10 +1705,11 @@ Timber.d("readTerminalSetting() called with: terminalSettingsType=[%s]", termina
         Timber.tag(TAG).e("createTxnRequestJson: %s", response);
         return response;
     }
+
     /**
-     * Restricts the card interfaces the terminal may poll. After a technical fallback only the
-     * magnetic stripe reader is allowed, otherwise the transaction could be re-attempted on the
-     * chip interface that already failed. Non tender transactions keep the terminal defaults.
+     * Restricts the card interfaces the terminal may poll. After a technical fallback only the magnetic stripe reader
+     * is allowed, otherwise the transaction could be re-attempted on the chip interface that already failed. Non tender
+     * transactions keep the terminal defaults.
      */
     private void applyEntryMode(@NonNull TxnRequestBean txnRequestBean, @Nullable TxnType txnType) {
         if (txnType != TxnType.SALE && txnType != TxnType.REFUND) {
