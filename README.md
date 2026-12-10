@@ -7,7 +7,7 @@ This Android library lets you connect to a C2X, C3X, Moby 5500, or Puck 1000 dev
 Maven
 -------------
 ```java
-implementation 'com.globalpayments:android-device-lib:2.2.3'
+implementation 'com.globalpayments:android-device-lib:2.2.4'
 ```
 
 What's New in 2.2.0

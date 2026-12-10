@@ -11,7 +11,10 @@ import android.widget.Button;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import com.globalpayments.library.terminals.entities.TerminalResponse;
+import com.tsys.payments.library.db.entity.SafTransaction;
 import com.tsys.payments.library.domain.TransactionResponse;
+import com.tsys.payments.library.enums.TransactionType;
+import com.tsys.payments.library.gateway.enums.GatewayAction;
 import java.util.List;
 import timber.log.Timber;
 
@@ -196,6 +199,23 @@ public class Dialogs {
                     .append("\nTransaction ID: ").append(responses.get(i).getGatewayTransactionId())
                     .append("\nTransaction Type: ").append(responses.get(i).getTransactionType())
                     .append("\nAmount: ").append(responses.get(i).getApprovedAmount() != null ? (responses.get(i).getApprovedAmount() / 100f) : null).append("\n\n");
+        }
+
+        return message.toString().replace("_", " ");
+    }
+
+    public static String constructSAFListMessage(List<SafTransaction> safTransactions) {
+        StringBuilder message = new StringBuilder();
+
+        for (int i = 0; i < safTransactions.size(); i++) {
+            message.append("SAF Item ").append(safTransactions.get(i).getSafLocalId())
+                    .append("\nSAF ID: ").append(safTransactions.get(i).getSAFUniqueId())
+                    .append("\nTransaction ID: ").append(safTransactions.get(i).getGatewayTransactionId())
+                    .append("\nTransaction Type: ").append(
+                            GatewayAction.values()[safTransactions.get(i).getTransactionType()])
+                    .append("\nResponse Code: ").append(safTransactions.get(i).getResponseCode())
+                    .append("\nResponse Message: ").append(safTransactions.get(i).getResponseMessage())
+                    .append("\nApproved Amount: ").append(safTransactions.get(i).getApprovedAmount()).append("\n\n");
         }
 
         return message.toString().replace("_", " ");

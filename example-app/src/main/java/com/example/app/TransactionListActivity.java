@@ -1,12 +1,21 @@
 package com.example.app;
 
 import android.content.Intent;
+import android.os.AsyncTask;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
 import android.view.View;
 import android.view.View.OnClickListener;
 import android.widget.Button;
 import com.globalpayments.library.terminals.IDevice;
 import com.globalpayments.library.terminals.puck1000.Puck1000Device;
+import com.tsys.payments.database.portico.PorticoDatabaseController;
+import com.tsys.payments.library.db.entity.SafTransaction;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class TransactionListActivity extends BaseTransactionActivity implements OnClickListener {
 
@@ -31,6 +40,7 @@ public class TransactionListActivity extends BaseTransactionActivity implements 
         findViewById(R.id.forcesaf_button).setOnClickListener(this);
         findViewById(R.id.test_cancel_button).setOnClickListener(this);
         findViewById(R.id.test_cancel_saf_button).setOnClickListener(this);
+        findViewById(R.id.saf_list_button).setOnClickListener(this);
         if (getDevice() instanceof Puck1000Device) {
             findViewById(R.id.test_audio_button).setVisibility(View.VISIBLE);
             findViewById(R.id.test_audio_button).setOnClickListener(this);
@@ -108,6 +118,22 @@ public class TransactionListActivity extends BaseTransactionActivity implements 
             if (device instanceof Puck1000Device) {
                 ((Puck1000Device) device).beep(1000, 500, 1, 100);
             }
+        } else if (view.getId() == R.id.saf_list_button) {
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            Handler handler = new Handler(Looper.getMainLooper());
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    List<SafTransaction> safTransactions = PorticoDatabaseController.getInstance().getAllSafTransactions();
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            showAlertDialog(getString(R.string.saf_details_list),
+                                    Dialogs.constructSAFListMessage(safTransactions));
+                        }
+                    });
+                }
+            });
         }
     }
 

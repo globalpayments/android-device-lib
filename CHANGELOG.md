@@ -2,6 +2,16 @@
 # Change Log
 All notable changes to this project will be documented in this file.
 
+## [2.2.4] - 2026-12-10
+ 
+### Added
+- New variable added to SafTransaction for approved amount, which is updated upon successful upload.
+
+### Changed
+
+### Fixed
+
+
 ## [2.2.3] - 2026-12-03
  
 ### Added

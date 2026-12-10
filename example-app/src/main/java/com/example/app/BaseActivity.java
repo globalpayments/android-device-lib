@@ -687,7 +687,7 @@ public abstract class BaseActivity extends AppCompatActivity {
             //acknowledge the transaction so it can be deleted
             IDevice device = getDevice();
             if (transactionResponse.getTransactionResult() != TransactionResultType.CANCELLED) {
-                device.acknowledgeSAFTransaction(id);
+                //device.acknowledgeSAFTransaction(id);
             }
 
             //show toast

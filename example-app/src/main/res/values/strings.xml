@@ -99,6 +99,7 @@
     <string name="transaction_error">Transaction Error</string>
     <string name="transaction_complete">Transaction Complete</string>
     <string name="saf_transactions_complete">SAF Transactions Complete</string>
+    <string name="saf_details_list">SAF Details List</string>
     <string name="transaction_status_label">Transaction Status:</string>
     <string name="transaction_status_none">None</string>
     <string name="transaction_amount_label">Total Transaction Amount:</string>
@@ -123,6 +124,7 @@
     <string name="forcesaf_off">Force SAF: Off</string>
     <string name="forcesaf_on">Force SAF: On</string>
     <string name="test_audio">Test Audio</string>
+    <string name="saf_list">Get SAF List</string>
 
     <string name="checking">Checking</string>
     <string name="check_firmware">Check for firmware updates</string>

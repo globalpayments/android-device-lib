@@ -144,6 +144,14 @@
             android:text="@string/cancel_saf_upload"
             android:layout_marginBottom="16dp"/>
 
+        <Button
+            android:id="@+id/saf_list_button"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:text="@string/saf_list"
+            android:layout_marginBottom="16dp"/>
+
         </LinearLayout>
 
     </ScrollView>
